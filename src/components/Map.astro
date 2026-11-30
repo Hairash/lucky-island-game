@@ -1,0 +1,89 @@
+---
+import PlaceSymbols from './PlaceSymbols.astro';
+import terrain from '../../data/map/terrain.json';
+import { mapLayers } from '../lib/map';
+import { url } from '../lib/urls';
+---
+<section aria-labelledby="map-heading" class="map-section">
+  <div class="section-head"><h2 id="map-heading">Карта острова</h2><button class="map-zoom" type="button" aria-controls="island-map" aria-pressed="false" hidden>Увеличить карту</button></div>
+  <div class="map-frame" id="island-map">
+    <svg viewBox="0 0 960 516" xmlns="http://www.w3.org/2000/svg" aria-label="Схема острова">
+      <defs>
+        <pattern id="waves" width="79" height="51" patternUnits="userSpaceOnUse"><path d="M7 25q8 -5 16 0t16 0m18 18q5 -3 10 0" fill="none" stroke="#a9c8b3" opacity=".23"/></pattern>
+        <linearGradient id="sea" x2="1" y2="1"><stop stop-color="#328d99"/><stop offset="1" stop-color="#69b5af"/></linearGradient>
+        <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".7" numOctaves="3" stitchTiles="stitch"/><feColorMatrix type="saturate" values="0"/></filter>
+        <path id="coast" d={terrain.coast}/>
+        <clipPath id="land"><use href="#coast"/></clipPath>
+        <PlaceSymbols />
+      </defs>
+      <rect width="960" height="516" fill="url(#sea)"/><rect width="960" height="516" fill="url(#waves)"/>
+      <use href="#coast" fill="none" stroke="#8aa89c" stroke-width="31" opacity=".5"/>
+      <use href="#coast" y="12" fill="#263e41" stroke="#263e41" stroke-width="6"/>
+      <use href="#coast" fill="#a6a16c" stroke="#2b3c37" stroke-width="7" stroke-linejoin="round"/>
+      <g clip-path="url(#land)">
+        {terrain.planes.map(plane => <path d={plane.d} fill={plane.fill}/>)}
+        {terrain.ridges.map(d => <path d={d} fill="#777777" stroke="#4f5248" stroke-width="3" stroke-linejoin="round"/>)}
+        <path d="m157 208 27-41 31 31 43-81 28 26-28-9-24 65-19 13-30-25Z M448 100l28-31 31 28-29-12-9 16Z" fill="#b9ac96"/>
+        {terrain.roads.map(d => <g fill="none" stroke-linecap="round"><path d={d} stroke="#796b50" stroke-width="10"/><path d={d} stroke="#e5c396" stroke-width="6"/></g>)}
+        {terrain.groves.map(([x,y], i) => <use href="#tree" transform={`translate(${x} ${y}) scale(${i % 3 === 0 ? '.72' : '.51'})`}/>)}
+      </g>
+      <rect width="960" height="516" filter="url(#grain)" opacity=".15" pointer-events="none" style="mix-blend-mode: soft-light"/>
+      <g transform="translate(858 88)" stroke="#d7ccaa" fill="none"><circle r="23" opacity=".6"/><path d="M0-21 6 5 0 1-6 5Z" fill="#d7ccaa"/><path d="M0 15V0m-15 0H15" opacity=".6"/><text y="-30" text-anchor="middle" fill="#efe0b9" stroke="none" font-size="16">С</text></g>
+      {mapLayers.map(place => {
+        const lines = place.labelLines ?? [place.name_ru];
+        const width = Math.max(...lines.map(line => line.length)) * 11 + 16;
+        const x = place.labelX ?? place.x;
+        return <a class="pin" href={url(`locations/${place.id}/`)} aria-label={place.name_ru} data-place={place.name_ru} data-description={place.summary} data-from={place.firstDay ?? 0} data-until={place.lastDay ?? ''} hidden={(place.firstDay ?? 0) > 0}><title>{place.name_ru}</title>
+        <g transform={`translate(${place.x} ${place.y}) scale(${place.scale ?? 1})`}>
+          <path class="pin-ring" d="M-28-8 -16-26 8-29 26-15 29 9 16 26 -6 29 -26 18Z" fill="#e9c991" stroke="#383239" stroke-width="2.5"/>
+          <use href={`#${place.icon}`}/>
+        </g>
+        <rect class="map-tag" x={x - width / 2} y={(place.labelY ?? place.y + 48) - 21} width={width} height={27 + 21 * (lines.length - 1)} rx="3" fill="#fff1d2"/>
+        <text class="map-label" x={place.labelX ?? place.x} y={place.labelY ?? place.y + 48} text-anchor="middle">{lines.map((line, i) => <tspan x={x} dy={i ? 21 : 0}>{line}</tspan>)}</text>
+      </a>})}
+    </svg>
+  </div>
+  <dialog class="map-card" aria-labelledby="map-card-title">
+    <form method="dialog"><button class="map-close" aria-label="Закрыть" autofocus>×</button></form>
+    <h3 id="map-card-title"></h3>
+    <p class="map-description"></p>
+    <a class="button" href={url('locations/')}>Подробнее</a>
+  </dialog>
+</section>
+<script>
+  const frame = document.querySelector<HTMLElement>('#island-map')!;
+  const card = document.querySelector<HTMLDialogElement>('.map-card')!;
+  const title = card.querySelector('h3')!;
+  const description = card.querySelector('p')!;
+  const link = card.querySelector('a')!;
+
+  frame.querySelectorAll<SVGAElement>('a[data-place]').forEach(marker => {
+    marker.addEventListener('click', event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      title.textContent = marker.dataset.place ?? '';
+      description.textContent = marker.dataset.description ?? '';
+      link.href = marker.href.baseVal;
+      event.stopPropagation();
+      card.show();
+      const bounds = marker.querySelector('g')!.getBoundingClientRect();
+      const gap = 8;
+      const right = bounds.right + gap;
+      const left = right + card.offsetWidth <= document.documentElement.clientWidth - gap
+        ? right : Math.max(gap, bounds.left - gap - card.offsetWidth);
+      card.style.left = left + 'px';
+      card.style.top = Math.max(gap, Math.min(bounds.top, window.innerHeight - card.offsetHeight - gap)) + 'px';
+    });
+  });
+  document.addEventListener('click', () => card.close());
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') card.close(); });
+  window.addEventListener('resize', () => card.close());
+  window.addEventListener('scroll', () => card.close(), true);
+  const zoom = document.querySelector<HTMLButtonElement>('.map-zoom')!;
+  zoom.hidden = false;
+  zoom.addEventListener('click', () => {
+    const expanded = frame.classList.toggle('map-expanded');
+    zoom.setAttribute('aria-pressed', String(expanded));
+    zoom.textContent = expanded ? 'Уменьшить карту' : 'Увеличить карту';
+  });
+</script>

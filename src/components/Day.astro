@@ -1,0 +1,38 @@
+---
+import type { MarkdownInstance } from 'astro';
+import { render, type CollectionEntry } from 'astro:content';
+import type { LinkIndex } from '../lib/content';
+import { dates } from '../lib/season';
+import { url } from '../lib/urls';
+import hosts from '../../data/hosts.json';
+import Related from './Related.astro';
+interface Props { entry: CollectionEntry<'days'>; index: LinkIndex; standalone?: boolean; current?: boolean }
+const { entry, index, standalone = false, current = false } = Astro.props;
+const { data } = entry;
+// The Markdown module keeps the introduction in sync in the dev server.
+const modules = import.meta.glob<Pick<MarkdownInstance<Record<string, unknown>>, 'Content'>>('../../content/days/01.md');
+const { Content } = data.day === 1 && modules['../../content/days/01.md']
+  ? await modules['../../content/days/01.md']()
+  : await render(entry);
+const date = dates[data.day - 1];
+const introduction = data.day === 1;
+const title = introduction ? data.title : `День ${data.day}. ${data.title}`;
+const host = data.host ?? (hosts as Record<string, string>)[date.iso];
+---
+<article class="paper day" data-pagefind-body={standalone ? '' : undefined}>
+  <p class="quiet"><time datetime={date.iso}>{date.label}</time></p>
+  {standalone ? <h1>{title}</h1> : <h3>{introduction && current ? title : <a href={url(`days/${entry.id}/`)}>{title}</a>}</h3>}
+  {!introduction && <p class="quiet">{host ? `Ведущий - ${host}` : 'Ведущий пока не назначен'}</p>}
+  {!introduction && <h4>Утреннее событие</h4>}<p class="entry-text">{data.morning}</p>
+  {introduction && <div class="day-introduction"><Content /></div>}
+  {!introduction && <h4>Формат отклика</h4>}<p class="entry-text">{data.format}</p>
+  {data.evening && <><h4>Итоги дня</h4><p class="entry-text">{data.evening}</p></>}
+  {!introduction && <Content />}
+  {data.media.length > 0 && <><h4>Материалы дня</h4><div class="media-list">{data.media.map(item => <figure>
+    {item.kind === 'image' && <img src={url(item.src)} alt={item.caption} loading="lazy"/>}
+    {item.kind === 'audio' && <audio src={url(item.src)} controls preload="metadata" aria-label={item.caption}/>}
+    {item.kind === 'video' && <video src={url(item.src)} controls preload="metadata" aria-label={item.caption}/>}
+    {item.kind === 'file' ? <a href={url(item.src)}>{item.caption}</a> : <figcaption>{item.caption}</figcaption>}
+  </figure>)}</div></>}
+  <Related source={data} {index}/>
+</article>

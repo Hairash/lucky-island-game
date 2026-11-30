@@ -1,0 +1,56 @@
+---
+import Site from '../../layouts/Site.astro';
+import { getCollection, render } from 'astro:content';
+import { dates, seasonDay } from '../../lib/season';
+import hosts from '../../../data/hosts.json';
+import decks from '../../../data/decks.json';
+const guides = await getCollection('guides');
+const today = seasonDay();
+---
+<Site title="Ведущие">
+  <header class="hero subhero"><h1>Ведущие</h1><p>Расписание, памятки и творческие карточки для дней на острове.</p></header>
+  <div class="host-grid">
+    <section class="paper schedule"><h2>Расписание</h2><ol>
+      {dates.map(date => <li data-schedule={date.day} aria-current={date.day === today ? 'date' : undefined}><time datetime={date.iso}>{date.label}</time><span>{(hosts as Record<string, string>)[date.iso] ?? 'Ведущий пока не назначен'}</span></li>)}
+    </ol></section>
+    <div class="stack">
+      {await Promise.all(guides.sort((a,b) => a.id.localeCompare(b.id)).map(async guide => { const { Content } = await render(guide); return <section class="paper"><h2>{guide.data.title}</h2><Content /></section>; }))}
+      <details class="paper" data-decks={JSON.stringify(decks)}><summary><strong>Генератор карточек</strong></summary>
+        <p>Использовать только в случае крайнего творческого застоя и полного отсутствия фантазии.</p>
+        <div class="actions"><button type="button" data-draw="event">Вытянуть событие</button><button type="button" data-draw="format">Вытянуть формат</button><button type="button" data-draw="both">Вытянуть обе карточки</button></div>
+        <div aria-live="polite">
+          <div class="draw-result" data-result="event" hidden><h3>Событие</h3><p></p><button type="button" data-draw="event">Другое событие</button></div>
+          <div class="draw-result" data-result="format" hidden><h3>Формат отклика</h3><p></p><button type="button" data-draw="format">Другой формат</button></div>
+        </div>
+      </details>
+    </div>
+  </div>
+</Site>
+<script>
+  import { seasonDay } from '../../lib/season';
+  function refresh() {
+    const today = seasonDay();
+    document.querySelectorAll<HTMLElement>('[data-schedule]').forEach(node => {
+      if (Number(node.dataset.schedule) === today) node.setAttribute('aria-current', 'date');
+      else node.removeAttribute('aria-current');
+    });
+  }
+  refresh();
+  window.addEventListener('pageshow', refresh);
+  window.setInterval(refresh, 60_000);
+
+  const generator = document.querySelector<HTMLElement>('[data-decks]')!;
+  const decks: Record<'event' | 'format', string[]> = JSON.parse(generator.dataset.decks!);
+  function draw(kind: keyof typeof decks) {
+    const card = generator.querySelector<HTMLElement>(`[data-result="${kind}"]`)!;
+    const text = card.querySelector('p')!;
+    const alternatives = decks[kind].filter(value => value !== text.textContent);
+    const pool = alternatives.length ? alternatives : decks[kind];
+    text.textContent = pool[Math.floor(Math.random() * pool.length)] ?? 'В колоде пока нет карточек.';
+    card.hidden = false;
+  }
+  generator.querySelectorAll<HTMLButtonElement>('[data-draw]').forEach(button => button.addEventListener('click', () => {
+    if (button.dataset.draw !== 'format') draw('event');
+    if (button.dataset.draw !== 'event') draw('format');
+  }));
+</script>

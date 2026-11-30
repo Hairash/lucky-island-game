@@ -1,0 +1,4 @@
+[
+  {"id": "lighthouse", "name_ru": "Маяк", "description": "Маяк стоит на скале чуть в стороне от порта. С причалов его хорошо видно.", "type": "landmark", "zone": "harbor", "x": 807, "y": 329, "icon": "lighthouse", "scale": 0.86, "zIndex": 0, "firstDay": 0, "labelX": 873, "labelY": 367},
+  {"id": "cafe", "name_ru": "Кафе", "description": "Знакомое многим островитянам место встречи.", "type": "building", "zone": "square", "x": 584, "y": 359, "icon": "cafe", "scale": 0.64, "zIndex": 1, "firstDay": 0, "labelX": 573, "labelY": 410}
+]

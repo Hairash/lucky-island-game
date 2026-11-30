@@ -1,0 +1,11 @@
+---
+import Site from '../../layouts/Site.astro';
+import Day from '../../components/Day.astro';
+import { publishedDays, linkIndex } from '../../lib/content';
+export async function getStaticPaths() {
+  const [days, index] = await Promise.all([publishedDays(), linkIndex()]);
+  return days.map(entry => ({ params: { id: entry.id }, props: { entry, index } }));
+}
+const { entry, index } = Astro.props;
+---
+<Site title={entry.data.title}><div class="page"><Day {entry} {index} standalone /></div></Site>

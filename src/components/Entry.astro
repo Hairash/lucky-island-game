@@ -1,0 +1,26 @@
+---
+import { render, type CollectionEntry } from 'astro:content';
+import { url } from '../lib/urls';
+import type { LinkIndex } from '../lib/content';
+import Related from './Related.astro';
+interface Props { entry: CollectionEntry<'characters' | 'stories' | 'artifacts'>; index: LinkIndex; }
+const { entry, index } = Astro.props;
+const { Content } = await render(entry);
+const data = entry.data;
+const image = entry.collection === 'characters' ? entry.data.portrait : entry.collection === 'artifacts' ? entry.data.image : undefined;
+const status = { active: 'Развивается', dormant: 'Пока затихла', resolved: 'Завершена' };
+---
+<article class="page paper" data-pagefind-body>
+  <h1>{data.title}</h1>
+  {image && <img class="portrait" src={url(image)} alt={data.title}/>}
+  {entry.collection === 'characters' && <><p class="eyebrow">{entry.data.occupation}</p><p>{entry.data.bio}</p><dl>
+    {([['Игрок', entry.data.nickname], ['Отличительная черта', entry.data.trait], ['Почему на острове', entry.data.reason], ['Личная цель', entry.data.goal], ['Место жительства', entry.data.residence], ['Место работы', entry.data.workplace]] as const).map(([label, value]) => value && <div><dt>{label}</dt><dd>{value}</dd></div>)}
+  </dl>{entry.data.relationships.length > 0 && <><h2>Отношения</h2><ul>{entry.data.relationships.map(value => <li>{value}</li>)}</ul></>}</>}
+  {entry.collection === 'stories' && <><p class="eyebrow">{status[entry.data.status]} · С дня {entry.data.firstDay}</p><p>{entry.data.description}</p>
+    {entry.data.questions.length > 0 && <><h2>Открытые вопросы</h2><ul>{entry.data.questions.map(value => <li>{value}</li>)}</ul></>}
+    {entry.data.timeline.length > 0 && <><h2>Хронология</h2><ol>{entry.data.timeline.map(value => <li>{value}</li>)}</ol></>}
+  </>}
+  {entry.collection === 'artifacts' && <p>{entry.data.description}</p>}
+  <Content/>
+  <Related source={data} {index}/>
+</article>

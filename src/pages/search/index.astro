@@ -1,0 +1,66 @@
+---
+import Site from '../../layouts/Site.astro';
+import { url } from '../../lib/urls';
+---
+<Site title="Поиск">
+  <header class="hero subhero"><h1>Поиск по острову</h1><p>Найдите места, записи хроники и истории острова.</p></header>
+  <section class="paper" aria-label="Поиск">
+    <form id="search" role="search" data-module={url('pagefind/pagefind.js')} data-base={url()}>
+      <label for="query">Что найти?</label><div class="search-row"><input id="query" name="q" type="search" required/><button>Найти</button></div>
+    </form>
+    <p id="search-status" role="status"></p><ul id="results" class="results"></ul>
+    <noscript>Для поиска потребуется JavaScript.</noscript>
+  </section>
+</Site>
+<script>
+  const form = document.querySelector<HTMLFormElement>('#search')!;
+  const input = document.querySelector<HTMLInputElement>('#query')!;
+  const status = document.getElementById('search-status')!;
+  const results = document.getElementById('results')!;
+  type Result = { url: string; meta: { title: string }; plain_excerpt: string };
+  type Pagefind = {
+    options(options: { baseUrl: string }): Promise<void>;
+    search(query: string): Promise<{ results: { data(): Promise<Result> }[] }>;
+  };
+  let engine: Promise<Pagefind> | undefined;
+  let request = 0;
+  async function search() {
+    const query = input.value.trim();
+    const id = ++request;
+    results.replaceChildren();
+    status.textContent = query ? 'Ищем…' : '';
+    if (!query) return;
+    try {
+      engine ??= import(/* @vite-ignore */ form.dataset.module!).then(async (pagefind: Pagefind) => {
+        await pagefind.options({ baseUrl: form.dataset.base! });
+        return pagefind;
+      });
+      const response = await (await engine).search(query);
+      const entries = await Promise.all(response.results.slice(0, 25).map(result => result.data()));
+      if (id !== request) return;
+      status.textContent = entries.length ? `Найдено: ${response.results.length}${response.results.length > entries.length ? ' · показаны первые 25' : ''}` : 'По этому запросу ничего не нашлось.';
+      for (const entry of entries) {
+        const item = document.createElement('li');
+        const link = document.createElement('a');
+        link.href = entry.url;
+        link.textContent = entry.meta.title;
+        const excerpt = document.createElement('p');
+        excerpt.textContent = entry.plain_excerpt;
+        item.append(link, excerpt);
+        results.append(item);
+      }
+    } catch {
+      engine = undefined;
+      if (id === request) status.textContent = 'Поиск недоступен. Попробуйте ещё раз. При локальной разработке используйте производственную сборку.';
+    }
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const location = new URL(window.location.href);
+    location.searchParams.set('q', input.value.trim());
+    history.replaceState(null, '', location);
+    void search();
+  });
+  input.value = new URLSearchParams(location.search).get('q') ?? '';
+  if (input.value) void search();
+</script>

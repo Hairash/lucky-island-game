@@ -1,0 +1,70 @@
+---
+import { url } from '../lib/urls';
+import Site from '../layouts/Site.astro';
+import Map from '../components/Map.astro';
+import Day from '../components/Day.astro';
+import { publishedDays, linkIndex } from '../lib/content';
+import { dates, seasonDay } from '../lib/season';
+const [days, index] = await Promise.all([publishedDays(), linkIndex()]);
+const today = seasonDay();
+const current = dates[today - 1];
+const featured = Math.max(1, today);
+---
+<Site>
+  <section class="hero island-hero"><h1>Остров<br/>Везения</h1><img class="brass-clip" src={url("images/notebook/clip.webp")} alt="" width="90" height="60"/></section>
+  <div class="spread"><Map />
+  <section aria-labelledby="current-heading">
+    <div class="section-head"><h2 id="current-heading">Сегодня на острове</h2></div>
+    <div class="paper empty" id="day-status" hidden={days.some(entry => entry.data.day === featured)}>
+      <h3 id="day-state">{today < 1 ? `Игра начнётся ${dates[0].label}` : current ? `День ${today} · ${current.label}` : 'Игра завершилась'}</h3>
+      <p id="day-note">{today < 1 ? 'Первое событие появится с началом игры.' : current ? 'Утреннее объявление пока не опубликовано.' : 'Опубликованные дни остались в хронике острова.'}</p>
+    </div>
+    {days.map(entry => <div data-current={entry.data.day} hidden={entry.data.day !== featured}><Day {entry} {index} current/></div>)}
+  </section>
+  </div>
+  <section class="paper welcome" aria-labelledby="welcome-heading">
+    <h2 id="welcome-heading">Добро пожаловать на Остров Везения!</h2>
+    <p>Это небольшой остров посреди океана в мире, очень похожем на наш. Раз в месяц сюда приходит паром, привозя новых гостей, необходимые товары и новости с большой земли.</p>
+    <p>На острове есть всё необходимое для жизни и отдыха: уютные домики с садами, рыбацкий порт с маяком, торговая площадь с магазинчиками, кафе и мастерскими, гостиница, культурный центр с музеем и даже собственный научно-исследовательский институт. Любители природы найдут здесь живописные скалы, уединённые пляжи, лесные тропы и тихие бухты.</p>
+    <p>Если я вдруг забыл что-то упомянуть - не стесняйтесь спрашивать. Скорее всего, это тоже есть на острове.</p>
+    <p>Жители ведут свою размеренную жизнь, рыбаки выходят в море, туристы отдыхают, а за чашечкой кофе на центральной площади обсуждаются последние островные новости.</p>
+    <p>Пожалуй, самым заметным событием за последнее время стали загадочные раскопки, начавшиеся около месяца назад. Часть острова огородили, завезли туда оборудование, и теперь там регулярно можно увидеть сотрудников НИИ, местных археологов и группу исследователей, прибывших на последнем пароме. Посторонних на территорию не пускают, а на вопросы любопытных жителей отвечают, что это обычный исследовательский проект. Что именно там исследуют, пока толком никто не знает. Впрочем, на острове и без того хватает своих забот.</p>
+    <p>В остальном же Остров Везения - совершенно обычное, тихое и приятное место для жизни.</p>
+    <p>И ближайшие 30 дней вам предстоит провести тут. Располагайтесь!</p>
+  </section>
+  <section aria-labelledby="chronicle-heading">
+    <div class="section-head"><h2 id="chronicle-heading">Хроника</h2></div>
+    <div class="paper empty" id="chronicle-empty" hidden={days.some(entry => entry.data.day < today)}><p>Здесь появятся записи прошедших дней.</p></div>
+    <div class="stack">{days.map(entry => <div data-archive={entry.data.day} hidden={entry.data.day >= today}><Day {entry} {index}/></div>)}</div>
+  </section>
+</Site>
+<script>
+  import { dates, seasonDay } from '../lib/season';
+  function refresh() {
+    const today = seasonDay();
+    const date = dates[today - 1];
+    let hasCurrent = false;
+    let hasArchive = false;
+    for (const node of document.querySelectorAll<HTMLElement>('[data-current]')) {
+      node.hidden = Number(node.dataset.current) !== Math.max(1, today);
+      hasCurrent ||= !node.hidden;
+    }
+    for (const node of document.querySelectorAll<HTMLElement>('[data-archive]')) {
+      node.hidden = Number(node.dataset.archive) >= today;
+      hasArchive ||= !node.hidden;
+    }
+    document.getElementById('day-status')!.hidden = hasCurrent;
+    document.getElementById('chronicle-empty')!.hidden = hasArchive;
+    document.getElementById('day-state')!.textContent = today < 1 ? `Игра начнётся ${dates[0].label}` : date ? `День ${today} · ${date.label}` : 'Игра завершилась';
+    document.getElementById('day-note')!.textContent = today < 1 ? 'Первое событие появится с началом игры.' : date ? 'Утреннее объявление пока не опубликовано.' : 'Опубликованные дни остались в хронике острова.';
+    const mapDay = Math.max(0, Math.min(today, dates.length));
+    document.querySelectorAll('[data-from]').forEach(node => {
+      const first = Number(node.getAttribute('data-from'));
+      const last = Number(node.getAttribute('data-until')) || dates.length;
+      node.toggleAttribute('hidden', mapDay < first || mapDay > last);
+    });
+  }
+  refresh();
+  window.addEventListener('pageshow', refresh);
+  window.setInterval(refresh, 60_000);
+</script>

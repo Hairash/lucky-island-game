@@ -1,0 +1,10 @@
+---
+import { getCollection } from 'astro:content';
+import Site from '../../layouts/Site.astro';
+import { url } from '../../lib/urls';
+const entries = (await getCollection('stories')).sort((a,b) => a.data.firstDay - b.data.firstDay);
+---
+<Site title="Истории острова">
+  <header class="hero subhero"><h1>Истории острова</h1></header>
+  {entries.length ? <ul class="directory">{entries.map(({id,data}) => <li class="paper"><h2><a href={url(`stories/${id}/`)}>{data.title}</a></h2><p>{data.description}</p></li>)}</ul> : <div class="paper empty"><h2>Наши истории только начинаются</h2><p>Здесь появятся сюжетные линии, открытые вопросы и события, с которых всё началось.</p></div>}
+</Site>

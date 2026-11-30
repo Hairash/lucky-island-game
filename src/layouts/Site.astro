@@ -1,0 +1,29 @@
+---
+import titleFont from '../styles/fonts/fira-sans-extra-condensed-cyrillic-900-italic.woff2?url';
+import bodyFont from '../styles/fonts/fira-sans-cyrillic-400-normal.woff2?url';
+import navFont from '../styles/fonts/fira-sans-condensed-cyrillic-700-italic.woff2?url';
+import '../styles/fonts.css';
+import '../styles/site.css';
+import { url } from '../lib/urls';
+const { title, description = 'Карта и хроника Острова Везения.' } = Astro.props;
+const links = [['', 'Остров'], ['locations/', 'Места'], ['characters/', 'Жители острова'], ['hosts/', 'Ведущие'], ['stories/', 'Истории острова'], ['search/', 'Поиск']];
+---
+<!doctype html>
+<html lang="ru">
+<head>
+  {[navFont, titleFont, bodyFont].map(font => <link rel="preload" href={font} as="font" type="font/woff2" crossorigin="anonymous"/>)}
+  <meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content={description} />
+  <link rel="icon" type="image/svg+xml" href={url("island.svg")} />
+  <title>{title ? `${title} · Остров Везения` : 'Остров Везения'}</title>
+</head>
+<body style={`--shell:url('${url("images/notebook/decor/shell.png")}');--branch:url('${url("images/notebook/decor/berry-branch.png")}');--grass:url('${url("images/notebook/decor/coastal-grass.png")}');--paper-image:url('${url("images/notebook/textures/paper.webp")}');--panorama:url('${url("images/notebook/island-hero.webp")}');--postcard:url('${url("images/notebook/decor/postcard.png")}');--flowers:url('${url("images/notebook/decor/yellow-flowers.png")}');--pencil:url('${url("images/notebook/decor/pencil.png")}')`}>
+  <a class="skip" href="#main">К содержанию</a>
+  <header class="mast"><div class="wrap bar">
+    <a class="brand" href={url()}><img src={url("island.svg")} alt="" width="34" height="34"/> Остров Везения</a>
+    <nav aria-label="Основная навигация">{links.map(([path, label]) => <a href={url(path)} aria-current={Astro.url.pathname === url(path) ? 'page' : undefined}>{label}</a>)}</nav>
+  </div></header>
+  <main id="main" class="wrap"><slot /></main>
+  <footer class="shore" aria-hidden="true"><img src={url('images/notebook/tide-line.webp')} width="2172" height="100" alt="" loading="lazy"/></footer>
+</body>
+</html>

@@ -1,0 +1,23 @@
+---
+import Site from '../../layouts/Site.astro';
+import { places } from '../../lib/map';
+import { url } from '../../lib/urls';
+
+import PlaceSymbols from '../../components/PlaceSymbols.astro';
+const souvenirs: Record<string, [string, string]> = {
+  harbor: ['shell', 'left-edge'],
+  hotel: ['lavender', 'top-right'],
+  culture: ['pencil', 'top-left'],
+  homes: ['berry-branch', 'bottom-right'],
+  forest: ['binoculars', 'top-right'],
+  lighthouse: ['pebbles', 'left-edge'],
+};
+---
+<Site title="Места">
+  <header class="hero subhero"><h1>Места</h1></header>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs><PlaceSymbols /></defs></svg>
+  <ul class="directory album">{places.map(place => <li><a href={url(`locations/${place.id}/`)}>
+    <svg viewBox="-50 -33 100 66" aria-hidden="true"><use href={`#${place.icon}`}/></svg>
+    <h3>{place.name_ru}</h3><p>{place.summary}</p>
+  </a>{souvenirs[place.id] && <img class={`souvenir ${souvenirs[place.id][1]}`} src={url(`images/notebook/decor/${souvenirs[place.id][0]}.png`)} alt="" loading="lazy"/>}</li>)}</ul>
+</Site>
