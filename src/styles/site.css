@@ -172,3 +172,36 @@ main h2 { --stroke:#b5cda8; width:fit-content; max-width:100%; background:linear
 .souvenir.left-edge { top:40px; left:-10px; }
 .souvenir.bottom-right { bottom:-14px; right:5px; }
 .album li:has(.bottom-right) { padding-bottom:1.55rem; }
+
+/* Graphite notes on the paper above the day's entry. */
+.day-date, .day-notes {
+  color: #565044;
+  font: italic 700 1rem/1.35 fira-sans-condensed, sans-serif;
+}
+.day-date {
+  width: fit-content;
+  margin: 0 0 .65rem;
+  padding: .08rem .45rem;
+  border: 1px solid #82755d;
+  border-radius: 48% 42% 47% 38% / 25% 35% 24% 40%;
+  transform: rotate(-2deg);
+}
+.day-notes {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  margin: .75rem 0 1.1rem;
+  padding: .3rem .7rem;
+  border: 1px solid #82755d;
+  border-radius: 2% 5% 3% 4% / 8% 5% 10% 6%;
+}
+.day-notes::after {
+  content: "";
+  position: absolute;
+  inset: -2px 1px -3px -2px;
+  border: 1px solid #82755d80;
+  border-radius: 5% 2% 4% 2% / 5% 10% 5% 12%;
+  transform: rotate(-.65deg);
+  pointer-events: none;
+}
+.day-notes p { margin: .2rem 0; }

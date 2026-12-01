@@ -20,12 +20,14 @@ const title = introduction ? data.title : `День ${data.day}. ${data.title}`;
 const host = data.host ?? (hosts as Record<string, string>)[date.iso];
 ---
 <article class="paper day" data-pagefind-body={standalone ? '' : undefined}>
-  <p class="quiet"><time datetime={date.iso}>{date.label}</time></p>
+  <p class="day-date"><time datetime={date.iso}>{date.label}</time></p>
   {standalone ? <h1>{title}</h1> : <h3>{introduction && current ? title : <a href={url(`days/${entry.id}/`)}>{title}</a>}</h3>}
-  {!introduction && <p class="quiet">{host ? `Ведущий - ${host}` : 'Ведущий пока не назначен'}</p>}
+  <div class="day-notes">
+    {host && <p><strong>Ведущий:</strong> {host}.</p>}
+    <p><strong>Формат ответа:</strong> {data.format}</p>
+  </div>
   {!introduction && <h4>Утреннее событие</h4>}<p class="entry-text">{data.morning}</p>
   {introduction && <div class="day-introduction"><Content /></div>}
-  {!introduction && <h4>Формат отклика</h4>}<p class="entry-text">{data.format}</p>
   {data.evening && <><h4>Итоги дня</h4><p class="entry-text">{data.evening}</p></>}
   {!introduction && <Content />}
   {data.media.length > 0 && <><h4>Материалы дня</h4><div class="media-list">{data.media.map(item => <figure>
