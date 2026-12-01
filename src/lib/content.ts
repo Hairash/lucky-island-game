@@ -10,17 +10,53 @@ export async function publishedDays() {
   return days.sort((a, b) => b.data.day - a.data.day);
 }
 
+const groups = ['days', 'characters', 'stories', 'artifacts', 'locations'] as const;
+export type LinkGroup = typeof groups[number];
+type LinkSource = Partial<Record<LinkGroup, string[]>>;
+type RelatedLink = { group: LinkGroup; id: string; title: string };
+
 export async function linkIndex() {
   const [days, characters, stories, artifacts] = await Promise.all([
     publishedDays(), getCollection('characters'), getCollection('stories'), getCollection('artifacts'),
   ]);
-  return {
-    days: new Map(days.map(entry => [entry.id, entry.data.title])),
-    characters: new Map(characters.map(entry => [entry.id, entry.data.title])),
-    stories: new Map(stories.map(entry => [entry.id, entry.data.title])),
-    artifacts: new Map(artifacts.map(entry => [entry.id, entry.data.title])),
-    locations: new Map(places.map(place => [place.id, place.name_ru])),
+  const entries = {
+    days: days.map(({ id, data }) => ({ id, title: data.title, source: data })),
+    characters: characters.map(({ id, data }) => ({ id, title: data.title, source: data })),
+    stories: stories.map(({ id, data }) => ({ id, title: data.title, source: data })),
+    artifacts: artifacts.map(({ id, data }) => ({ id, title: data.title, source: data })),
+    locations: places.map(place => ({
+      id: place.id,
+      title: place.name_ru,
+      source: { ...place, locations: [...(place.zone ? [place.zone] : []), ...(place.locations ?? [])] },
+    })),
   };
+
+  const records = groups.flatMap(group => entries[group].map(entry => ({
+    ...entry,
+    group,
+    key: `${group}/${entry.id}`,
+    source: entry.source as LinkSource,
+  })));
+  const byKey = new Map(records.map(record => [record.key, record]));
+  const neighbors = new Map(records.map(record => [record.key, new Set<string>()]));
+  for (const record of records) {
+    for (const group of groups) {
+      for (const id of record.source[group] ?? []) {
+        const target = `${group}/${id}`;
+        if (target === record.key || !byKey.has(target)) continue;
+        neighbors.get(record.key)!.add(target);
+        neighbors.get(target)!.add(record.key);
+      }
+    }
+  }
+
+  return new Map(records.map(record => [
+    record.key,
+    Array.from(neighbors.get(record.key)!, key => {
+      const { group, id, title } = byKey.get(key)!;
+      return { group, id, title } satisfies RelatedLink;
+    }),
+  ]));
 }
 
 export type LinkIndex = Awaited<ReturnType<typeof linkIndex>>;

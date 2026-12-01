@@ -35,11 +35,11 @@ import { url } from '../lib/urls';
         const x = place.labelX ?? place.x;
         return <a class="pin" href={url(`locations/${place.id}/`)} aria-label={place.name_ru} data-place={place.name_ru} data-description={place.summary} data-from={place.firstDay ?? 0} data-until={place.lastDay ?? ''} hidden={(place.firstDay ?? 0) > 0}><title>{place.name_ru}</title>
         <g transform={`translate(${place.x} ${place.y}) scale(${place.scale ?? 1})`}>
-          <path class="pin-ring" d="M-28-8 -16-26 8-29 26-15 29 9 16 26 -6 29 -26 18Z" fill="#e9c991" stroke="#383239" stroke-width="2.5"/>
+          {place.type === "secondary" ? <circle r="15" fill="transparent"/> : <path class="pin-ring" d="M-28-8 -16-26 8-29 26-15 29 9 16 26 -6 29 -26 18Z" fill="#e9c991" stroke="#383239" stroke-width="2.5"/>}
           <use href={`#${place.icon}`}/>
         </g>
-        <rect class="map-tag" x={x - width / 2} y={(place.labelY ?? place.y + 48) - 21} width={width} height={27 + 21 * (lines.length - 1)} rx="3" fill="#fff1d2"/>
-        <text class="map-label" x={place.labelX ?? place.x} y={place.labelY ?? place.y + 48} text-anchor="middle">{lines.map((line, i) => <tspan x={x} dy={i ? 21 : 0}>{line}</tspan>)}</text>
+        {place.type !== "secondary" && <><rect class="map-tag" x={x - width / 2} y={(place.labelY ?? place.y + 48) - 21} width={width} height={27 + 21 * (lines.length - 1)} rx="3" fill="#fff1d2"/>
+        <text class="map-label" x={place.labelX ?? place.x} y={place.labelY ?? place.y + 48} text-anchor="middle">{lines.map((line, i) => <tspan x={x} dy={i ? 21 : 0}>{line}</tspan>)}</text></>}
       </a>})}
     </svg>
   </div>

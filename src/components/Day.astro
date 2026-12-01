@@ -22,19 +22,26 @@ const host = data.host ?? (hosts as Record<string, string>)[date.iso];
 <article class="paper day" data-pagefind-body={standalone ? '' : undefined}>
   <p class="day-date"><time datetime={date.iso}>{date.label}</time></p>
   {standalone ? <h1>{title}</h1> : <h3>{introduction && current ? title : <a href={url(`days/${entry.id}/`)}>{title}</a>}</h3>}
-  <div class="day-notes">
-    {host && <p><strong>Ведущий:</strong> {host}.</p>}
-    <p><strong>Формат ответа:</strong> {data.format}</p>
+  <div class:list={["day-spread", { "day-spread-single": current, "day-spread-introduction": introduction && !current }]}>
+    <div class="day-assignment">
+      <div class="day-notes">
+        {host && <p><strong>Ведущий:</strong> {host}.</p>}
+        <p><strong>Формат ответа:</strong> {data.format}</p>
+      </div>
+      {!introduction && <h4>Утреннее событие</h4>}<p class="entry-text">{data.morning}</p>
+      {introduction && <div class="day-introduction"><Content /></div>}
+      {!introduction && <Content />}
+    </div>
+    {!current && <section class="day-results">
+      <h4 class="day-results-title">Итоги дня</h4>
+      <p class="entry-text">{data.evening ?? 'Итоги пока не опубликованы.'}</p>
+        {data.media.length > 0 && <><h4>Материалы дня</h4><div class="media-list">{data.media.map(item => <figure>
+          {item.kind === 'image' && <a class="image-preview" href={url(item.src)} data-image-preview><img src={url(item.src)} alt={item.caption} loading="lazy"/></a>}
+          {item.kind === 'audio' && <audio src={url(item.src)} controls preload="metadata" aria-label={item.caption}/>}
+          {item.kind === 'video' && <video src={url(item.src)} controls preload="metadata" aria-label={item.caption}/>}
+          {item.kind === 'file' ? <a href={url(item.src)}>{item.caption}</a> : <figcaption>{item.caption}</figcaption>}
+        </figure>)}</div></>}
+    </section>}
   </div>
-  {!introduction && <h4>Утреннее событие</h4>}<p class="entry-text">{data.morning}</p>
-  {introduction && <div class="day-introduction"><Content /></div>}
-  {data.evening && <><h4>Итоги дня</h4><p class="entry-text">{data.evening}</p></>}
-  {!introduction && <Content />}
-  {data.media.length > 0 && <><h4>Материалы дня</h4><div class="media-list">{data.media.map(item => <figure>
-    {item.kind === 'image' && <img src={url(item.src)} alt={item.caption} loading="lazy"/>}
-    {item.kind === 'audio' && <audio src={url(item.src)} controls preload="metadata" aria-label={item.caption}/>}
-    {item.kind === 'video' && <video src={url(item.src)} controls preload="metadata" aria-label={item.caption}/>}
-    {item.kind === 'file' ? <a href={url(item.src)}>{item.caption}</a> : <figcaption>{item.caption}</figcaption>}
-  </figure>)}</div></>}
-  <Related source={data} {index}/>
+  <Related group="days" id={entry.id} {index}/>
 </article>

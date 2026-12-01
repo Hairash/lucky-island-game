@@ -6,8 +6,8 @@ const entries = await getCollection('characters');
 ---
 <Site title="Жители острова">
   <header class="hero subhero"><h1>Жители острова</h1></header>
-  {entries.length ? <ul class="directory">{entries.map(({id,data}) => <li class="paper">
-    {data.portrait && <img src={url(data.portrait)} alt={data.title} loading="lazy"/>}
-    <h2><a href={url(`characters/${id}/`)}>{data.title}</a></h2><p>{data.occupation}</p><p>{data.bio}</p>
-  </li>)}</ul> : <div class="paper empty"><h2>Жители острова скоро появятся</h2><p>Здесь соберутся портреты и записи о тех, кто живёт на острове или приехал сюда с последним паромом.</p></div>}
+  {entries.length ? <ul class="directory album residents">{entries.map(({id,data}) => <li><a href={url(`characters/${id}/`)}>
+    {data.portrait && <img src={url(data.portrait)} alt="" loading="lazy"/>}
+    <h3>{data.title}</h3><p class="eyebrow">{data.occupation}</p><p>{data.bio}</p>
+  </a></li>)}</ul> : <div class="paper empty"><h2>Жители острова скоро появятся</h2><p>Здесь соберутся портреты и записи о тех, кто живёт на острове или приехал сюда с последним паромом.</p></div>}
 </Site>

@@ -21,6 +21,7 @@ interface Place {
   days?: string[];
   stories?: string[];
   characters?: string[];
+  locations?: string[];
 }
 
 export const places: Place[] = [...zones, ...objects].map(place => ({ ...place, summary: place.description.split('. ')[0].replace(/\.$/, '') + '.' }));

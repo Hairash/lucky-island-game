@@ -21,7 +21,7 @@ export const collections = {
     media: z.array(z.object({ kind: z.enum(['image', 'audio', 'video', 'file']), src: asset, caption: z.string() })).default([]),
   }) }),
   characters: defineCollection({ loader: loader('characters'), schema: z.object({
-    ...entry, nickname: z.string().optional(), portrait: asset.optional(), occupation: z.string(),
+    ...entry, nickname: z.string().optional(), portrait: asset.optional(), portraitCredit: z.string().optional(), portraitSource: z.url({ protocol: /^https$/ }).optional(), occupation: z.string(),
     bio: z.string(), trait: z.string().optional(), reason: z.string().optional(), goal: z.string().optional(),
     residence: z.string().optional(), workplace: z.string().optional(), relationships: z.array(z.string()).default([]),
   }) }),

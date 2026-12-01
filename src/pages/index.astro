@@ -22,8 +22,12 @@ const featured = Math.max(1, today);
     {days.map(entry => <div data-current={entry.data.day} hidden={entry.data.day !== featured}><Day {entry} {index} current/></div>)}
   </section>
   </div>
+  <section aria-labelledby="chronicle-heading">
+    <div class="section-head"><h2 id="chronicle-heading">Хроника</h2></div>
+    <div class="stack">{days.map(entry => <div data-archive={entry.data.day} data-completed={Boolean(entry.data.evening)} hidden={entry.data.day > today || (entry.data.day === today && !entry.data.evening)}><Day {entry} {index}/></div>)}
   <section class="paper welcome" aria-labelledby="welcome-heading">
     <h2 id="welcome-heading">Добро пожаловать на Остров Везения!</h2>
+    <a class="image-preview welcome-island" href={url("media/day-01/island.webp")} data-image-preview><img src={url("media/day-01/island.webp")} alt="Иллюстрированная карта Острова Везения" loading="lazy"/></a>
     <p>Это небольшой остров посреди океана в мире, очень похожем на наш. Раз в месяц сюда приходит паром, привозя новых гостей, необходимые товары и новости с большой земли.</p>
     <p>На острове есть всё необходимое для жизни и отдыха: уютные домики с садами, рыбацкий порт с маяком, торговая площадь с магазинчиками, кафе и мастерскими, гостиница, культурный центр с музеем и даже собственный научно-исследовательский институт. Любители природы найдут здесь живописные скалы, уединённые пляжи, лесные тропы и тихие бухты.</p>
     <p>Если я вдруг забыл что-то упомянуть - не стесняйтесь спрашивать. Скорее всего, это тоже есть на острове.</p>
@@ -32,10 +36,7 @@ const featured = Math.max(1, today);
     <p>В остальном же Остров Везения - совершенно обычное, тихое и приятное место для жизни.</p>
     <p>И ближайшие 30 дней вам предстоит провести тут. Располагайтесь!</p>
   </section>
-  <section aria-labelledby="chronicle-heading">
-    <div class="section-head"><h2 id="chronicle-heading">Хроника</h2></div>
-    <div class="paper empty" id="chronicle-empty" hidden={days.some(entry => entry.data.day < today)}><p>Здесь появятся записи прошедших дней.</p></div>
-    <div class="stack">{days.map(entry => <div data-archive={entry.data.day} hidden={entry.data.day >= today}><Day {entry} {index}/></div>)}</div>
+    </div>
   </section>
 </Site>
 <script>
@@ -44,17 +45,15 @@ const featured = Math.max(1, today);
     const today = seasonDay();
     const date = dates[today - 1];
     let hasCurrent = false;
-    let hasArchive = false;
     for (const node of document.querySelectorAll<HTMLElement>('[data-current]')) {
       node.hidden = Number(node.dataset.current) !== Math.max(1, today);
       hasCurrent ||= !node.hidden;
     }
     for (const node of document.querySelectorAll<HTMLElement>('[data-archive]')) {
-      node.hidden = Number(node.dataset.archive) >= today;
-      hasArchive ||= !node.hidden;
+      const day = Number(node.dataset.archive);
+      node.hidden = day > today || (day === today && node.dataset.completed !== 'true');
     }
     document.getElementById('day-status')!.hidden = hasCurrent;
-    document.getElementById('chronicle-empty')!.hidden = hasArchive;
     document.getElementById('day-state')!.textContent = today < 1 ? `Игра начнётся ${dates[0].label}` : date ? `День ${today} · ${date.label}` : 'Игра завершилась';
     document.getElementById('day-note')!.textContent = today < 1 ? 'Первое событие появится с началом игры.' : date ? 'Утреннее объявление пока не опубликовано.' : 'Опубликованные дни остались в хронике острова.';
     const mapDay = Math.max(0, Math.min(today, dates.length));

@@ -1,13 +1,8 @@
 ---
-import type { LinkIndex } from '../lib/content';
+import type { LinkGroup, LinkIndex } from '../lib/content';
 import { url } from '../lib/urls';
-interface Props { source: Partial<Record<keyof LinkIndex, string[]>>; index: LinkIndex; }
-const { source, index } = Astro.props;
-const links = (Object.keys(index) as (keyof LinkIndex)[]).flatMap(group =>
-  (source[group] ?? []).flatMap(id => {
-    const title = index[group].get(id);
-    return title ? [{ title, href: url(`${group}/${id}/`) }] : [];
-  })
-);
+interface Props { group: LinkGroup; id: string; index: LinkIndex; }
+const { group, id, index } = Astro.props;
+const links = index.get(`${group}/${id}`) ?? [];
 ---
-{links.length > 0 && <aside class="related"><h3>Связанные записи</h3><ul class="location-list">{links.map(link => <li><a href={link.href}>{link.title}</a></li>)}</ul></aside>}
+{links.length > 0 && <aside class="related"><h3>Связанные записи</h3><ul class="location-list">{links.map(link => <li><a href={url(`${link.group}/${link.id}/`)}>{link.title}</a></li>)}</ul></aside>}

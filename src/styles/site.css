@@ -205,3 +205,66 @@ main h2 { --stroke:#b5cda8; width:fit-content; max-width:100%; background:linear
   pointer-events: none;
 }
 .day-notes p { margin: .2rem 0; }
+
+.residents img {
+  display:block;
+  width:100%;
+  aspect-ratio: 4 / 3;
+  object-fit:contain;
+  background:#ebdfc3;
+  margin-bottom:.55rem;
+}
+.entry-portrait { margin: 0 0 1rem; }
+.entry-portrait img { display:block; max-height: 28rem; object-fit:contain; }
+
+.day-spread {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.4rem;
+}
+.day-spread-introduction { grid-template-columns: minmax(0, 3fr) minmax(0, 5fr); }
+.day-spread-single { display: block; }
+.day-results { border-inline-start: 1px solid var(--line); padding-inline-start: 1.4rem; }
+.day-results-title {
+  position: relative;
+  width: fit-content;
+  margin: .4rem 0 1rem;
+  padding: .2rem .65rem;
+  border: 1px solid #82755d;
+  border-radius: 4% 2% 5% 3% / 9% 12% 6% 8%;
+  transform: rotate(1deg);
+}
+.day-results-title::after {
+  content: "";
+  position: absolute;
+  inset: -2px -2px 0 1px;
+  border: 1px solid #82755d80;
+  border-radius: 2% 5% 2% 4% / 10% 5% 11% 6%;
+  transform: rotate(.8deg);
+  pointer-events: none;
+}
+.welcome-island { display: block; width: min(100%, 56rem); height: auto; margin: .6rem 0 1rem; }
+@media (max-width: 720px) {
+  .day-spread { grid-template-columns: minmax(0, 1fr); }
+  .day-results { border-inline-start: 0; border-top: 1px solid var(--line); padding: 1rem 0 0; }
+}
+
+.image-preview { display: block; cursor: zoom-in; }
+.image-preview img { display: block; max-width: 100%; height: auto; }
+.image-viewer {
+  box-sizing: border-box;
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 3.25rem 1rem 1rem;
+  border: 0;
+  background: transparent;
+  overflow: hidden;
+}
+.image-viewer[open] { display: grid; place-items: center; }
+.image-viewer::backdrop { background: #101916e8; }
+.image-viewer img { max-width: 100%; max-height: calc(100dvh - 4.25rem); object-fit: contain; }
+.image-viewer form { position: absolute; top: .65rem; right: 1rem; }
+.image-viewer button { font-size: 1.35rem; min-width: 2.5rem; }

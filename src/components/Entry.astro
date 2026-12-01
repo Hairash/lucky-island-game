@@ -12,8 +12,12 @@ const status = { active: 'Развивается', dormant: 'Пока затих
 ---
 <article class="page paper" data-pagefind-body>
   <h1>{data.title}</h1>
-  {image && <img class="portrait" src={url(image)} alt={data.title}/>}
-  {entry.collection === 'characters' && <><p class="eyebrow">{entry.data.occupation}</p><p>{entry.data.bio}</p><dl>
+  {image && <figure class="entry-portrait"><img class="portrait" src={url(image)} alt={data.title}/>
+    {entry.collection === 'characters' && entry.data.portraitCredit && <figcaption class="quiet">
+      {entry.data.portraitSource ? <a href={entry.data.portraitSource}>{entry.data.portraitCredit}</a> : entry.data.portraitCredit}
+    </figcaption>}
+  </figure>}
+  {entry.collection === 'characters' && <><p class="eyebrow">{entry.data.occupation}</p><dl>
     {([['Игрок', entry.data.nickname], ['Отличительная черта', entry.data.trait], ['Почему на острове', entry.data.reason], ['Личная цель', entry.data.goal], ['Место жительства', entry.data.residence], ['Место работы', entry.data.workplace]] as const).map(([label, value]) => value && <div><dt>{label}</dt><dd>{value}</dd></div>)}
   </dl>{entry.data.relationships.length > 0 && <><h2>Отношения</h2><ul>{entry.data.relationships.map(value => <li>{value}</li>)}</ul></>}</>}
   {entry.collection === 'stories' && <><p class="eyebrow">{status[entry.data.status]} · С дня {entry.data.firstDay}</p><p>{entry.data.description}</p>
@@ -22,5 +26,5 @@ const status = { active: 'Развивается', dormant: 'Пока затих
   </>}
   {entry.collection === 'artifacts' && <p>{entry.data.description}</p>}
   <Content/>
-  <Related source={data} {index}/>
+  <Related group={entry.collection} id={entry.id} {index}/>
 </article>

@@ -3,3 +3,5 @@ dist/
 .astro/
 inbox/
 .DS_Store
+
+/chat/
