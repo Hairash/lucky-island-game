@@ -28,7 +28,7 @@ const host = data.host ?? (hosts as Record<string, string>)[date.iso];
         {host && <p><strong>Ведущий:</strong> {host}.</p>}
         <p><strong>Формат ответа:</strong> {data.format}</p>
       </div>
-      {!introduction && <h4>Утреннее событие</h4>}<p class="entry-text">{data.morning}</p>
+      <p class="entry-text">{data.morning}</p>
       {introduction && <div class="day-introduction"><Content /></div>}
       {!introduction && <Content />}
     </div>

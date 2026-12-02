@@ -13,7 +13,7 @@ const { place, index } = Astro.props;
 <Site title={place.name_ru} description={place.description}>
   <article class="page paper" data-pagefind-body>
     <a class="quiet" href={url('#map-heading')}>К карте острова</a>
-    <h1>{place.name_ru}</h1><p>{place.description}</p>
+    <h1>{place.name_ru}</h1><p class="entry-text">{place.description}</p>
     <Related group="locations" id={place.id} {index}/>
   </article>
 </Site>

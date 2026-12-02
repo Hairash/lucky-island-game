@@ -24,5 +24,5 @@ interface Place {
   locations?: string[];
 }
 
-export const places: Place[] = [...zones, ...objects].map(place => ({ ...place, summary: place.description.split('. ')[0].replace(/\.$/, '') + '.' }));
+export const places: Place[] = [...zones, ...objects].map(place => ({ ...place, summary: place.description.split(/\.\s+/)[0].replace(/\.$/, '') + '.' }));
 export const mapLayers = [...places].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
