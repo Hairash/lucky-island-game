@@ -11,6 +11,7 @@ interface Place {
   y: number;
   icon: string;
   labelX?: number;
+  labelWidth?: number;
   labelY?: number;
   type?: string;
   zone?: string;

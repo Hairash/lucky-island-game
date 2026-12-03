@@ -18,6 +18,13 @@ export const collections = {
   days: defineCollection({ loader: loader('days'), schema: z.object({
     ...entry, day, host: z.string().optional(), morning: z.string(), format: z.string(),
     evening: z.string().optional(),
+    summary: z.string().optional(),
+    playlist: z.array(z.object({
+      title: z.string(),
+      url: z.url({ protocol: /^https$/ }),
+      character: z.string(),
+      explicit: z.boolean().default(false),
+    })).default([]),
     media: z.array(z.object({ kind: z.enum(['image', 'audio', 'video', 'file']), src: asset, caption: z.string() })).default([]),
   }) }),
   characters: defineCollection({ loader: loader('characters'), schema: z.object({

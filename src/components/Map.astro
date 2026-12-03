@@ -31,7 +31,7 @@ import { url } from '../lib/urls';
       <g transform="translate(858 88)" stroke="#d7ccaa" fill="none"><circle r="23" opacity=".6"/><path d="M0-21 6 5 0 1-6 5Z" fill="#d7ccaa"/><path d="M0 15V0m-15 0H15" opacity=".6"/><text y="-30" text-anchor="middle" fill="#efe0b9" stroke="none" font-size="16">С</text></g>
       {mapLayers.map(place => {
         const lines = place.labelLines ?? [place.name_ru];
-        const width = Math.max(...lines.map(line => line.length)) * 11 + 16;
+        const width = place.labelWidth ?? (Math.max(...lines.map(line => line.length)) * 11 + 16);
         const x = place.labelX ?? place.x;
         return <a class="pin" href={url(`locations/${place.id}/`)} aria-label={place.name_ru} data-place={place.name_ru} data-description={place.summary} data-from={place.firstDay ?? 0} data-until={place.lastDay ?? ''} hidden={(place.firstDay ?? 0) > 0}><title>{place.name_ru}</title>
         <g transform={`translate(${place.x} ${place.y}) scale(${place.scale ?? 1})`}>

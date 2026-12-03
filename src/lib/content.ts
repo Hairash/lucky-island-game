@@ -15,6 +15,18 @@ export type LinkGroup = typeof groups[number];
 type LinkSource = Partial<Record<LinkGroup, string[]>>;
 type RelatedLink = { group: LinkGroup; id: string; title: string };
 
+function allowsRelatedLink(from: LinkGroup, to: LinkGroup) {
+  if (from === 'days' || to === 'days') {
+    const other = from === 'days' ? to : from;
+    return other === 'locations' || other === 'stories';
+  }
+  if (from === 'characters' || to === 'characters') {
+    const other = from === 'characters' ? to : from;
+    return other === 'locations' || other === 'stories' || other === 'characters';
+  }
+  return true;
+}
+
 export async function linkIndex() {
   const [days, characters, stories, artifacts] = await Promise.all([
     publishedDays(), getCollection('characters'), getCollection('stories'), getCollection('artifacts'),
@@ -41,6 +53,7 @@ export async function linkIndex() {
   const neighbors = new Map(records.map(record => [record.key, new Set<string>()]));
   for (const record of records) {
     for (const group of groups) {
+      if (!allowsRelatedLink(record.group, group)) continue;
       for (const id of record.source[group] ?? []) {
         const target = `${group}/${id}`;
         if (target === record.key || !byKey.has(target)) continue;

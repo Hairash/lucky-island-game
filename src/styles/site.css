@@ -224,8 +224,10 @@ main h2 { --stroke:#b5cda8; width:fit-content; max-width:100%; background:linear
   gap: 1.4rem;
 }
 .day-spread-introduction { grid-template-columns: minmax(0, 3fr) minmax(0, 5fr); }
+.day-spread-noise-archive { grid-template-columns: minmax(0, 7fr) minmax(0, 13fr); }
 .day-spread-single { display: block; }
 .day-results { border-inline-start: 1px solid var(--line); padding-inline-start: 1.4rem; }
+.day-spread-single .day-results { border: 0; padding: 0; margin-top: 1.5rem; }
 .day-results-title {
   position: relative;
   width: fit-content;
@@ -269,3 +271,27 @@ main h2 { --stroke:#b5cda8; width:fit-content; max-width:100%; background:linear
 .image-viewer img { max-width: 100%; max-height: calc(100dvh - 4.25rem); object-fit: contain; }
 .image-viewer form { position: absolute; top: .65rem; right: 1rem; }
 .image-viewer button { font-size: 1.35rem; min-width: 2.5rem; }
+
+.assignment-note {
+  position: relative;
+  margin: 1.4rem 0 .75rem;
+  padding: .85rem 1rem;
+  color: var(--ink);
+  background: #e9cd85 var(--paper-image);
+  background-blend-mode: multiply;
+  border: 1px solid #aa874d;
+  border-radius: 2px 6px 3px 4px;
+  box-shadow: 2px 3px 0 #805d3826;
+}
+.assignment-note::before {
+  content: "";
+  position: absolute;
+  width: 3.25rem;
+  height: .85rem;
+  top: -.48rem;
+  right: 1rem;
+  transform: rotate(6deg);
+  background: #b6a07578;
+  pointer-events: none;
+}
+.assignment-note p { margin: 0; }
