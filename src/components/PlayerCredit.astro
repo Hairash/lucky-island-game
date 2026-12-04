@@ -1,0 +1,5 @@
+---
+interface Props { player?: { name: string; telegram: string } }
+const { player } = Astro.props;
+---
+{player && <em class="player-credit">({player.name}&nbsp;<a href={`https://t.me/${player.telegram}`}>@{player.telegram}</a>)</em>}

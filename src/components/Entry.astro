@@ -2,6 +2,7 @@
 import { render, type CollectionEntry } from 'astro:content';
 import { url } from '../lib/urls';
 import type { LinkIndex } from '../lib/content';
+import PlayerCredit from './PlayerCredit.astro';
 import Related from './Related.astro';
 interface Props { entry: CollectionEntry<'characters' | 'stories' | 'artifacts'>; index: LinkIndex; }
 const { entry, index } = Astro.props;
@@ -11,7 +12,7 @@ const image = entry.collection === 'characters' ? entry.data.portrait : entry.co
 const status = { active: 'Развивается', dormant: 'Пока затихла', resolved: 'Завершена' };
 ---
 <article class="page paper" data-pagefind-body>
-  <h1>{data.title}</h1>
+  <h1>{data.title} {entry.collection === "characters" && <PlayerCredit player={entry.data.player}/>}</h1>
   {image && <figure class="entry-portrait"><img class="portrait" src={url(image)} alt={data.title}/>
     {entry.collection === 'characters' && entry.data.portraitCredit && <figcaption class="quiet">
       {entry.data.portraitSource ? <a href={entry.data.portraitSource}>{entry.data.portraitCredit}</a> : entry.data.portraitCredit}

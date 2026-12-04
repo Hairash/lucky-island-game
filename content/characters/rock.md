@@ -1,5 +1,6 @@
 ---
 title: "Ыхтвырыкбыхвгра"
+player: {"name": "Птица", "telegram": "birdbirdbird"}
 occupation: "Скала"
 bio: "Скала на северо-западе острова. Сдаёт выступы чайкам, отвечает эхом и мечтает, чтобы в ней нашли окаменелость динозавра."
 portrait: images/characters/rock.jpg

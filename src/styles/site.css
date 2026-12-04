@@ -220,7 +220,7 @@ main h2 { --stroke:#b5cda8; width:fit-content; max-width:100%; background:linear
 
 .day-spread {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 3fr) minmax(0, 5fr);
   gap: 1.4rem;
 }
 .day-spread-introduction { grid-template-columns: minmax(0, 3fr) minmax(0, 5fr); }
@@ -295,3 +295,13 @@ main h2 { --stroke:#b5cda8; width:fit-content; max-width:100%; background:linear
   pointer-events: none;
 }
 .assignment-note p { margin: 0; }
+
+.residents .resident-link, .residents .player-credit a { display: inline; }
+.resident-link::after { content: ""; position: absolute; inset: 0; }
+.player-credit {
+  font: italic 400 1rem/1.35 fira-sans, sans-serif;
+  text-transform: none;
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+}
+.player-credit a, .residents .player-credit a { position: relative; z-index: 1; text-decoration: underline; }

@@ -1,5 +1,6 @@
 ---
 title: "Архип"
+player: {"name": "Коля", "telegram": "price_of_loyalty"}
 occupation: "Археолог"
 bio: "Сошёл с парома с потрёпанным чемоданом, альбомом и запасом изгрызенных карандашей. Зарисовывает всё вокруг."
 portrait: images/characters/arkhip.jpg

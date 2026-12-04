@@ -1,5 +1,6 @@
 ---
 title: "Винсент Рэм"
+player: {"name": "Муся", "telegram": "mumumusya"}
 occupation: "Сотрудник НИИ"
 bio: "Собирает морских беспозвоночных, зарисовывает их в лаборатории и мечтает открыть новый род гребневика."
 portrait: images/characters/unknown-man.webp

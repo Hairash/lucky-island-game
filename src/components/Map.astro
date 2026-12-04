@@ -24,6 +24,7 @@ import { url } from '../lib/urls';
         {terrain.planes.map(plane => <path d={plane.d} fill={plane.fill}/>)}
         {terrain.ridges.map(d => <path d={d} fill="#777777" stroke="#4f5248" stroke-width="3" stroke-linejoin="round"/>)}
         <path d="m157 208 27-41 31 31 43-81 28 26-28-9-24 65-19 13-30-25Z M448 100l28-31 31 28-29-12-9 16Z" fill="#b9ac96"/>
+        <path d={terrain.stream} fill="none" stroke="#61b2c7" stroke-width="2.8" stroke-linecap="round" aria-hidden="true"/>
         {terrain.roads.map(d => <g fill="none" stroke-linecap="round"><path d={d} stroke="#796b50" stroke-width="10"/><path d={d} stroke="#e5c396" stroke-width="6"/></g>)}
         {terrain.groves.map(([x,y], i) => <use href="#tree" transform={`translate(${x} ${y}) scale(${i % 3 === 0 ? '.72' : '.51'})`}/>)}
       </g>

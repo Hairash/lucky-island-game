@@ -5,6 +5,7 @@
 - Never invent game facts. Treat the approved evening host summary as canon. Label speculation, unresolved claims and player intent separately.
 - Preserve stable entry IDs and URLs. Update existing storylines when they cover the same events.
 - Keep existing map coordinates unless the update gives a concrete reason to change them. Add or edit individual structured map entries. Avoid regenerating the island for daily updates.
+- When updating a chronicle card, check the desktop column heights with its actual summary and media. Give the results column more width, starting at about 62%, and adjust the divider so the assignment and results end at roughly the same height. On narrow screens, keep the columns stacked.
 - Check every edited link and asset. Run `npm run check` and `npm run build` and review the production preview before proposing publication.
 
 The organizer gathers approved materials in the ignored `inbox/day-XX/` directory, then asks Codex to update the day and related content. Present the resulting changes for review. Commit, push or publish only with explicit organizer approval.

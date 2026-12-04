@@ -10,7 +10,8 @@ interface Props { entry: CollectionEntry<'days'>; index: LinkIndex; standalone?:
 const { entry, index, standalone = false, current = false } = Astro.props;
 const { data } = entry;
 // A running dev server can still serve entries cached before these defaults existed.
-const { media = [], playlist = [] } = data;
+const { playlist = [] } = data;
+const media = (data.media ?? []).filter(item => standalone || !item.standaloneOnly);
 // The Markdown module keeps the introduction in sync in the dev server.
 const modules = import.meta.glob<Pick<MarkdownInstance<Record<string, unknown>>, 'Content'>>('../../content/days/01.md');
 const { Content } = data.day === 1 && modules['../../content/days/01.md']
@@ -40,6 +41,10 @@ const host = data.host ?? (hosts as Record<string, string>)[date.iso];
       <h4 class="day-results-title">Итоги дня</h4>
       <p class="entry-text">{(!standalone && data.summary) || data.evening || 'Итоги пока не опубликованы.'}</p>
       {!standalone && data.summary && <p><a href={dayHref}>Подробнее</a></p>}
+      {standalone && data.dreams && <div>
+        <h4>Что снилось острову после этого дня</h4>
+        <p class="entry-text">{data.dreams}</p>
+      </div>}
         {media.length > 0 && <><h4>Материалы дня</h4><div class="media-list">{media.map(item => <figure>
           {item.kind === 'image' && <a class="image-preview" href={url(item.src)} data-image-preview><img src={url(item.src)} alt={item.caption} loading="lazy"/></a>}
           {item.kind === 'audio' && <audio src={url(item.src)} controls preload="metadata" aria-label={item.caption}/>}
