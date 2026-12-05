@@ -1,5 +1,6 @@
 ---
 import Site from '../../layouts/Site.astro';
+import { url } from '../../lib/urls';
 import { getCollection, render } from 'astro:content';
 import { dates, seasonDay } from '../../lib/season';
 import hosts from '../../../data/hosts.json';
@@ -15,7 +16,7 @@ const today = seasonDay();
     </ol></section>
     <div class="stack">
       {await Promise.all(guides.sort((a,b) => a.id.localeCompare(b.id)).map(async guide => { const { Content } = await render(guide); return <section class="paper"><h2>{guide.data.title}</h2><Content /></section>; }))}
-      <details class="paper" data-decks={JSON.stringify(decks)}><summary><strong>Генератор карточек</strong></summary>
+      <details class="paper" id="card-generator" style={`--generator-decor:url("${url("images/notebook/decor/compass.png")}")`} data-decks={JSON.stringify(decks)}><summary><strong>Генератор карточек</strong></summary>
         <p>Использовать только в случае крайнего творческого застоя и полного отсутствия фантазии.</p>
         <div class="actions"><button type="button" data-draw="event">Вытянуть событие</button><button type="button" data-draw="format">Вытянуть формат</button><button type="button" data-draw="both">Вытянуть обе карточки</button></div>
         <div aria-live="polite">

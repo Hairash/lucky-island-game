@@ -305,3 +305,68 @@ main h2 { --stroke:#b5cda8; width:fit-content; max-width:100%; background:linear
   overflow-wrap: anywhere;
 }
 .player-credit a, .residents .player-credit a { position: relative; z-index: 1; text-decoration: underline; }
+
+.day-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .55rem;
+}
+.day-photo-grid figure { min-width: 0; }
+.day-photo-grid img { width: 100%; aspect-ratio: 1; object-fit: cover; }
+.day-photo-grid figcaption { font-size: .75rem; overflow-wrap: anywhere; }
+
+.outcome-name { -webkit-text-stroke: .4px currentColor; }
+
+.chronicle-subheading {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  margin-bottom: .85rem;
+}
+.chronicle-subheading::after {
+  content: "";
+  position: absolute;
+  inset-inline: -2px -5px;
+  bottom: -.37em;
+  height: .52em;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 12' preserveAspectRatio='none'%3E%3Cg fill='none' stroke='%237b6d53' stroke-width='1.15' stroke-linecap='round'%3E%3Cpath d='M1 4 Q17 1 36 3 T75 3 Q101 1 119 2 T158 1'/%3E%3Cpath opacity='.82' d='M4 6 Q20 4 41 6 T80 5 T121 5 L154 4'/%3E%3Cpath opacity='.66' d='M2 9 Q20 6 40 8 T76 8 Q100 6 123 8 T158 7'/%3E%3C/g%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  pointer-events: none;
+}
+
+.personal-chronicle-heading { margin-block-start: 2.7rem; }
+
+.guide-format-tip {
+  position: relative;
+  margin-block: .75rem 1rem;
+  padding: .55rem .85rem .55rem 2rem;
+  isolation: isolate;
+}
+.guide-format-tip::before {
+  content: "";
+  position: absolute;
+  inset: -2px 0;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 90' preserveAspectRatio='none'%3E%3Cpath d='M9 4 Q43 2 77 5 T146 4 T211 3 T288 5 Q298 4 297 14 L296 76 Q296 86 286 86 Q244 88 208 85 T135 86 T63 85 T12 87 Q3 86 3 76 L4 14 Q3 5 9 4Z' fill='none' stroke='%23847861' stroke-width='1.8' stroke-dasharray='21 10' stroke-linecap='round' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  pointer-events: none;
+}
+.guide-format-tip::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: .65rem;
+  top: .65rem;
+  width: .8rem;
+  height: 1.5rem;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 28'%3E%3Cpath d='M9 2 Q7 9 6 18 M6 25l.2-.5' fill='none' stroke='%23746853' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  transform: rotate(-9deg);
+  pointer-events: none;
+}
+
+.guide-action-tip::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 90' preserveAspectRatio='none'%3E%3Cpath d='M13 5 Q46 8 81 4 T153 5 Q200 7 236 4 T288 3 Q297 4 296 16 T297 73 Q297 84 287 85 T219 87 Q176 83 145 86 T66 85 T12 86 Q3 85 4 75 L3 16 Q3 6 13 5Z' fill='none' stroke='%237c7059' stroke-width='1.8' stroke-dasharray='24 9 18 10' stroke-linecap='round' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+}
+.guide-action-tip::after {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 28'%3E%3Cpath d='M6 3 Q9 7 7 17 M7 24l.3 1' fill='none' stroke='%23746853' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E");
+  transform: rotate(12deg);
+}
+
+#card-generator { scroll-margin-block-start: 9rem; }
+#card-generator::after { background-image: var(--generator-decor); }

@@ -11,7 +11,9 @@ const { entry, index, standalone = false, current = false } = Astro.props;
 const { data } = entry;
 // A running dev server can still serve entries cached before these defaults existed.
 const { playlist = [] } = data;
-const media = (data.media ?? []).filter(item => standalone || !item.standaloneOnly);
+const visibleMedia = (data.media ?? []).filter(item => standalone || !item.standaloneOnly);
+const media = visibleMedia.filter(item => !item.gallery);
+const galleries = Map.groupBy(visibleMedia.filter(item => item.gallery), item => item.gallery!);
 // The Markdown module keeps the introduction in sync in the dev server.
 const modules = import.meta.glob<Pick<MarkdownInstance<Record<string, unknown>>, 'Content'>>('../../content/days/01.md');
 const { Content } = data.day === 1 && modules['../../content/days/01.md']
@@ -39,18 +41,36 @@ const host = data.host ?? (hosts as Record<string, string>)[date.iso];
     </div>
     {!current && <section class="day-results">
       <h4 class="day-results-title">Итоги дня</h4>
-      <p class="entry-text">{(!standalone && data.summary) || data.evening || 'Итоги пока не опубликованы.'}</p>
+      {((!standalone && data.summary) || data.evening || 'Итоги пока не опубликованы.')
+        .split(/\n\s*---\s*\n/).map((part, i) => <Fragment>
+          {i > 0 && <hr />}
+          <p class="entry-text">{part.trim()}</p>
+        </Fragment>)}
+      {standalone && data.characterOutcomes?.length && <div>
+        <hr />
+        {data.characterOutcomes.map(outcome => <p><strong class="outcome-name">{outcome.name}.</strong> {outcome.text}</p>)}
+      </div>}
       {!standalone && data.summary && <p><a href={dayHref}>Подробнее</a></p>}
       {standalone && data.dreams && <div>
         <h4>Что снилось острову после этого дня</h4>
-        <p class="entry-text">{data.dreams}</p>
+        <ul>
+          {data.dreams.split(/\n\s*\n/).map(dream => <li>{dream}</li>)}
+        </ul>
       </div>}
-        {media.length > 0 && <><h4>Материалы дня</h4><div class="media-list">{media.map(item => <figure>
+        {media.length > 0 && <><h4 class="chronicle-subheading">Материалы дня</h4><div class="media-list">{media.map(item => <figure>
           {item.kind === 'image' && <a class="image-preview" href={url(item.src)} data-image-preview><img src={url(item.src)} alt={item.caption} loading="lazy"/></a>}
           {item.kind === 'audio' && <audio src={url(item.src)} controls preload="metadata" aria-label={item.caption}/>}
           {item.kind === 'video' && <video src={url(item.src)} controls preload="metadata" aria-label={item.caption}/>}
           {item.kind === 'file' ? <a href={url(item.src)}>{item.caption}</a> : <figcaption>{item.caption}</figcaption>}
         </figure>)}</div></>}
+      {Array.from(galleries, ([title, items]) => <section id="day-gallery">
+        <h4>{title}</h4>
+        <div class="day-photo-grid">
+          {items.map(item => <figure>
+            <a class="image-preview" href={url(item.src)} data-image-preview><img src={url(item.src)} alt={item.caption} loading="lazy"/></a>
+          </figure>)}
+        </div>
+      </section>)}
       {playlist.length > 0 && <>
         <h4>Плейлист дня</h4>
         <ul>{playlist.map(track => <li>
