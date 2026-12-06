@@ -1,0 +1,3690 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Labyrinth</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="screen"></canvas>
+<!-- Engine -->
+<script>
+'use strict';
+window.Engine = {};
+
+(function () {
+  const MAX_ENTRIES = 300;
+  const L = Engine.log = { entries: [], unseenErrors: 0 };
+
+  function add(level, message) {
+    const text = String(message);
+    const last = L.entries[L.entries.length - 1];
+    if (last && last.level === level && last.text === text) {
+      last.repeat++;
+    } else {
+      L.entries.push({ level, text, repeat: 1 });
+      if (L.entries.length > MAX_ENTRIES) L.entries.shift();
+    }
+    if (level === 'error') L.unseenErrors++;
+    const out = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log;
+    out.call(console, '[labyrinth] ' + text);
+    if (Engine.wake) Engine.wake();
+  }
+
+  L.info = message => add('info', message);
+  L.warn = message => add('warn', message);
+  L.error = message => add('error', message);
+
+  L.describe = function (error) {
+    if (!(error instanceof Error)) return String(error);
+    const frame = String(error.stack || '').split('\n').find(line => /\.js:\d+/.test(line));
+    const place = frame ? frame.match(/([^\/\\]+\.js:\d+)/) : null;
+    return error.message + (place ? ' (' + place[1] + ')' : '');
+  };
+
+  L.guard = function (name, handler) {
+    return function (event) {
+      try {
+        return handler(event);
+      } catch (e) {
+        L.error(`${name} failed: ${L.describe(e)}`);
+        return undefined;
+      }
+    };
+  };
+
+  window.addEventListener('error', e => add('error', 'Uncaught: ' + (e.error ? L.describe(e.error) : e.message)));
+  window.addEventListener('unhandledrejection', e => add('error', 'Unhandled: ' + L.describe(e.reason)));
+})();
+</script>
+<script>
+'use strict';
+(function () {
+  const R = Engine.render = { W: 1, H: 1, scale: 1, offX: 0, offY: 0, backend: 'none', canvas: null,
+    font: '"Segoe UI", Roboto, Arial, sans-serif',
+    camera: null };
+  const EVICT_AFTER_MS = 20000, EVICT_MIN_FRAMES = 3, SWEEP_MS = 2000;
+
+  let gl = null, glLost = false, glGeneration = 0, ctx = null, loseExtension = null;
+  let uRes = null, uRect = null, uColor = null, uTurn = null, uUv = null, whiteTexture = null;
+  let frameNumber = 0, lastSweep = 0, paintScale = 1;
+  const cache = new Map();
+  const colors = new Map();
+  const measureCtx = document.createElement('canvas').getContext('2d');
+
+  R.init = function (canvas, options) {
+    R.canvas = canvas;
+    gl = options && options.backend === 'canvas2d' ? null : canvas.getContext('webgl', { alpha: false, antialias: false, premultipliedAlpha: true });
+    if (gl && setupGl()) {
+      R.backend = 'webgl';
+      canvas.addEventListener('webglcontextlost', e => {
+        e.preventDefault();
+        glLost = true;
+        Engine.log.warn('WebGL context lost, restore requested');
+        if (!document.hidden) setTimeout(requestRestore, 0);
+        if (Engine.wake) Engine.wake();
+      });
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && glLost) requestRestore(); });
+      canvas.addEventListener('webglcontextrestored', () => {
+        glGeneration++;
+        glLost = !setupGl();
+        sizeAsked = [0, 0];
+        if (glLost) Engine.log.error('WebGL context restore failed');
+        else Engine.log.info('WebGL context restored');
+        if (Engine.wake) Engine.wake();
+      });
+      return;
+    }
+    if (gl) {
+      const fresh = document.createElement('canvas');
+      fresh.id = canvas.id;
+      canvas.replaceWith(fresh);
+      R.canvas = fresh;
+    }
+    gl = null;
+    ctx = R.canvas.getContext('2d');
+    R.backend = 'canvas2d';
+    Engine.log.warn('WebGL unavailable, using Canvas 2D');
+  };
+
+  function setupGl() {
+    const vertexSource =
+      'attribute vec2 p; uniform vec2 res; uniform vec4 rect; uniform vec4 turn; uniform vec4 uvRect; varying vec2 uv;' +
+      'void main() { uv = uvRect.xy + p * uvRect.zw; vec2 px = rect.xy + p * rect.zw; vec2 d = px - turn.xy;' +
+      '  px = turn.xy + vec2(d.x * turn.z - d.y * turn.w, d.x * turn.w + d.y * turn.z);' +
+      '  gl_Position = vec4(px / res * 2.0 - 1.0, 0.0, 1.0); gl_Position.y = -gl_Position.y; }';
+    const fragmentSource =
+      'precision mediump float; uniform sampler2D tex; uniform vec4 color; varying vec2 uv;' +
+      'void main() { gl_FragColor = texture2D(tex, uv) * color; }';
+    const program = gl.createProgram();
+    for (const [type, source] of [[gl.VERTEX_SHADER, vertexSource], [gl.FRAGMENT_SHADER, fragmentSource]]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        Engine.log.error('Shader error: ' + gl.getShaderInfoLog(shader));
+        return false;
+      }
+      gl.attachShader(program, shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      Engine.log.error('Shader link error: ' + gl.getProgramInfoLog(program));
+      return false;
+    }
+    gl.useProgram(program);
+    uRes = gl.getUniformLocation(program, 'res');
+    uRect = gl.getUniformLocation(program, 'rect');
+    uColor = gl.getUniformLocation(program, 'color');
+    uTurn = gl.getUniformLocation(program, 'turn');
+    uUv = gl.getUniformLocation(program, 'uvRect');
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+    const position = gl.getAttribLocation(program, 'p');
+    gl.enableVertexAttribArray(position);
+    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+    whiteTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, whiteTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    loseExtension = gl.getExtension('WEBGL_lose_context');
+    return true;
+  }
+
+  R.contextLost = () => !!gl && glLost;
+  function requestRestore() {
+    if (!glLost || !loseExtension || document.hidden) return;
+    try { loseExtension.restoreContext(); } catch (error) {   }
+  }
+
+  function parseColor(css) {
+    let rgba = colors.get(css);
+    if (rgba) return rgba;
+    let hex = css.slice(1);
+    if (hex.length === 3) hex = hex.split('').map(c => c + c).join('');
+    const n = parseInt(hex.slice(0, 6), 16);
+    const alpha = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
+    rgba = [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255, alpha];
+    colors.set(css, rgba);
+    return rgba;
+  }
+
+  let sizeAsked = [0, 0];
+  function setCanvasSize(width, height) {
+    const canvas = R.canvas;
+    canvas.width = width;
+    canvas.height = height;
+    if (!gl || glLost || (gl.drawingBufferWidth >= width && gl.drawingBufferHeight >= height)) return;
+    const f = Math.min(gl.drawingBufferWidth / width, gl.drawingBufferHeight / height);
+    canvas.width = Math.max(1, Math.floor(width * f));
+    canvas.height = Math.max(1, Math.floor(height * f));
+  }
+
+  R.begin = function (background) {
+    frameNumber++;
+    if (clipped && !gl) ctx.restore();
+    clipped = false;
+    const canvas = R.canvas;
+    const dpr = window.devicePixelRatio || 1;
+    const askedWidth = Math.max(1, Math.round(canvas.clientWidth * dpr));
+    const askedHeight = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (askedWidth !== sizeAsked[0] || askedHeight !== sizeAsked[1]) {
+      sizeAsked = [askedWidth, askedHeight];
+      setCanvasSize(askedWidth, askedHeight);
+    }
+    const width = canvas.width, height = canvas.height;
+    R.W = Math.max(1, canvas.clientWidth);
+    R.H = Math.max(1, canvas.clientHeight);
+    R.scale = width / R.W;
+    if (gl) {
+      if (glLost) return;
+      gl.viewport(0, 0, width, height);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.uniform2f(uRes, width, height);
+      gl.disable(gl.SCISSOR_TEST);
+    } else {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, width, height);
+    }
+    if (background) R.rect(0, 0, R.W, R.H, background);
+    const now = performance.now();
+    if (R.scale !== paintScale) {
+      for (const [key, entry] of cache) if (entry.scaled) dispose(key, entry);
+      paintScale = R.scale;
+    }
+    if (now - lastSweep >= SWEEP_MS) {
+      lastSweep = now;
+      for (const [key, entry] of cache) {
+        if (now - entry.lastUsed >= EVICT_AFTER_MS && frameNumber - entry.lastFrame >= EVICT_MIN_FRAMES) dispose(key, entry);
+      }
+    }
+  };
+
+  R.toCanvas = function (clientX, clientY) {
+    const box = R.canvas.getBoundingClientRect();
+    return [(clientX - box.left) * R.canvas.width / box.width, (clientY - box.top) * R.canvas.height / box.height];
+  };
+  R.toVirtual = function (clientX, clientY) {
+    const box = R.canvas.getBoundingClientRect();
+    return [clientX - box.left, clientY - box.top];
+  };
+  R.zoomAt = (x, y, factor) => { if (R.camera) R.camera.zoomAt(x / R.scale, y / R.scale, factor); };
+  R.panBy = (dx, dy) => { if (R.camera) R.camera.panBy(dx / R.scale, dy / R.scale); };
+
+  function textureFor(entry) {
+    if (entry.texture && entry.textureGeneration === glGeneration) return entry.texture;
+    entry.texture = gl.createTexture();
+    entry.textureGeneration = glGeneration;
+    gl.bindTexture(gl.TEXTURE_2D, entry.texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, entry.canvas);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return entry.texture;
+  }
+  function dispose(key, entry) {
+    if (gl && entry.texture && entry.textureGeneration === glGeneration) gl.deleteTexture(entry.texture);
+    entry.texture = null;
+    cache.delete(key);
+  }
+
+  function quad(entry, x, y, w, h, css, alpha, angle = 0, pivotX = 0, pivotY = 0, uv = null) {
+    if (gl && glLost) return;
+    const s = R.scale;
+    const dx = R.offX + x * s, dy = R.offY + y * s, dw = w * s, dh = h * s;
+    const turned = angle !== 0, px = R.offX + pivotX * s, py = R.offY + pivotY * s;
+    if (gl) {
+      const rgba = entry ? [1, 1, 1, 1] : parseColor(css);
+      const a = rgba[3] * alpha;
+      if (a <= 0) return;
+      gl.bindTexture(gl.TEXTURE_2D, entry ? textureFor(entry) : whiteTexture);
+      gl.uniform4f(uRect, dx, dy, dw, dh);
+      gl.uniform4f(uColor, rgba[0] * a, rgba[1] * a, rgba[2] * a, a);
+      if (turned) gl.uniform4f(uTurn, px, py, Math.cos(angle), Math.sin(angle)); else gl.uniform4f(uTurn, 0, 0, 1, 0);
+      if (uv) gl.uniform4f(uUv, uv[0], uv[1], uv[2], uv[3]); else gl.uniform4f(uUv, 0, 0, 1, 1);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    } else {
+      if (alpha <= 0) return;
+      ctx.globalAlpha = alpha;
+      if (turned) { ctx.save(); ctx.translate(px, py); ctx.rotate(angle); ctx.translate(-px, -py); }
+      if (entry && uv) {
+        const cw = entry.canvas.width, ch = entry.canvas.height;
+        ctx.drawImage(entry.canvas, uv[0] * cw, uv[1] * ch, uv[2] * cw, uv[3] * ch, dx, dy, dw, dh);
+      } else if (entry) ctx.drawImage(entry.canvas, dx, dy, dw, dh);
+      else { ctx.fillStyle = css; ctx.fillRect(dx, dy, dw, dh); }
+      if (turned) ctx.restore();
+    }
+  }
+
+  let clipped = false;
+  R.clip = function (x, y, w, h) {
+    if (gl && glLost) return;
+    R.unclip();
+    const x0 = Math.floor(R.offX + x * R.scale), y0 = Math.floor(R.offY + y * R.scale);
+    const x1 = Math.ceil(R.offX + (x + w) * R.scale), y1 = Math.ceil(R.offY + (y + h) * R.scale);
+    if (gl) {
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(x0, R.canvas.height - y1, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
+    } else {
+      ctx.save(); ctx.beginPath(); ctx.rect(x0, y0, x1 - x0, y1 - y0); ctx.clip();
+    }
+    clipped = true;
+  };
+  R.unclip = function () {
+    if (!clipped) return;
+    clipped = false;
+    if (gl) { if (!glLost) gl.disable(gl.SCISSOR_TEST); } else ctx.restore();
+  };
+
+  function placed(x, y, w, h, opts) {
+    const scale = opts && opts.scale !== undefined ? opts.scale : 1;
+    const scaleY = scale * (opts && opts.scaleY !== undefined ? opts.scaleY : 1);
+    if (scale === 1 && scaleY === 1) return [x, y, w, h];
+    const ox = opts.origin ? opts.origin[0] : x + w / 2;
+    const oy = opts.origin ? opts.origin[1] : y + h / 2;
+    return [ox + (x - ox) * scale, oy + (y - oy) * scaleY, w * scale, h * scaleY];
+  }
+  const alphaOf = opts => (opts && opts.alpha !== undefined ? opts.alpha : 1);
+  function drawPlaced(entry, x, y, w, h, css, opts) {
+    const [px, py, pw, ph] = placed(x, y, w, h, opts), angle = (opts && opts.angle) || 0, uv = (opts && opts.uv) || null;
+    if (!angle) { quad(entry, px, py, pw, ph, css, alphaOf(opts), 0, 0, 0, uv); return; }
+    const pivot = opts.pivot || [px + pw / 2, py + ph / 2];
+    quad(entry, px, py, pw, ph, css, alphaOf(opts), angle, pivot[0], pivot[1], uv);
+  }
+
+  function cached(key, build) {
+    let entry = cache.get(key);
+    if (!entry) {
+      entry = build();
+      cache.set(key, entry);
+    }
+    entry.lastUsed = performance.now();
+    entry.lastFrame = frameNumber;
+    return entry;
+  }
+
+  R.rect = function (x, y, w, h, color, opts) { drawPlaced(null, x, y, w, h, color, opts); };
+
+  R.box = function (x, y, w, h, style, opts) {
+    const radius = style.radius || 0, lineWidth = style.lineWidth || 0;
+    const pixelScale = paintScale;
+    const key = `box|${w}|${h}|${style.fill}|${style.stroke}|${lineWidth}|${radius}|${pixelScale.toFixed(3)}`;
+    const entry = cached(key, () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.ceil(w * pixelScale));
+      canvas.height = Math.max(1, Math.ceil(h * pixelScale));
+      const c = canvas.getContext('2d');
+      c.scale(canvas.width / w, canvas.height / h);
+      const inset = lineWidth / 2;
+      roundedPath(c, inset, inset, w - lineWidth, h - lineWidth, Math.max(0, radius - inset));
+      if (style.fill) { c.fillStyle = style.fill; c.fill(); }
+      if (style.stroke && lineWidth > 0) { c.strokeStyle = style.stroke; c.lineWidth = lineWidth; c.stroke(); }
+      return { canvas, w, h, texture: null, textureGeneration: -1, lastUsed: 0, scaled: true };
+    });
+    drawPlaced(entry, x, y, w, h, null, opts);
+  };
+
+  R.picture = function (key, x, y, w, h, paint, opts) {
+    const pixelScale = paintScale;
+    const entry = cached(`picture|${key}|${w}|${h}|${pixelScale.toFixed(3)}`, () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.ceil(w * pixelScale));
+      canvas.height = Math.max(1, Math.ceil(h * pixelScale));
+      const c = canvas.getContext('2d');
+      c.scale(pixelScale, pixelScale);
+      c.lineJoin = 'round';
+      c.lineCap = 'round';
+      paint(c);
+      return { canvas, w: canvas.width / pixelScale, h: canvas.height / pixelScale, texture: null, textureGeneration: -1, lastUsed: 0, scaled: true };
+    });
+    drawPlaced(entry, x, y, entry.w, entry.h, null, opts);
+  };
+
+  R.image = function (key, pixels, x, y, w, h, paint, opts) {
+    const entry = cached(`image|${key}|${pixels}`, () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = pixels;
+      const c = canvas.getContext('2d');
+      c.scale(pixels, pixels);
+      c.lineJoin = 'round';
+      c.lineCap = 'round';
+      paint(c);
+      return { canvas, w: 1, h: 1, texture: null, textureGeneration: -1, lastUsed: 0, scaled: false };
+    });
+    drawPlaced(entry, x, y, w, h, null, opts);
+  };
+
+  function roundedPath(c, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+
+  function textEntry(text, style) {
+    const size = style.size || 16, weight = style.weight || 'normal', color = style.color || '#fff';
+    const lineHeight = style.lineHeight || 1.25, maxWidth = style.maxWidth || 0;
+    const pixelScale = paintScale;
+    const key = `text|${text}|${size}|${weight}|${color}|${lineHeight}|${maxWidth}|${pixelScale.toFixed(3)}|${R.font}`;
+    return cached(key, () => {
+      const pixelSize = size * pixelScale;
+      const font = `${weight} ${pixelSize}px ${R.font}`;
+      measureCtx.font = `${weight} ${size}px ${R.font}`;
+      const lines = wrapLines(String(text), maxWidth);
+      measureCtx.font = font;
+      const pad = Math.ceil(pixelSize * 0.15);
+      const linePixels = pixelSize * lineHeight;
+      const widthPixels = Math.max(1, ...lines.map(line => measureCtx.measureText(line).width));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(widthPixels) + pad * 2;
+      canvas.height = Math.ceil(linePixels * lines.length) + pad * 2;
+      const c = canvas.getContext('2d');
+      c.font = font;
+      c.fillStyle = color;
+      c.textBaseline = 'middle';
+      const capital = c.measureText('H'), down = (capital.actualBoundingBoxAscent - capital.actualBoundingBoxDescent) / 2;
+      lines.forEach((line, i) => c.fillText(line, pad, pad + linePixels * (i + 0.5) + down));
+      return { canvas, w: canvas.width / pixelScale, h: canvas.height / pixelScale, pad: pad / pixelScale,
+        texture: null, textureGeneration: -1, lastUsed: 0, scaled: true };
+    });
+  }
+  function wrapLines(text, maxPixels) {
+    const result = [];
+    for (const paragraph of text.split('\n')) {
+      if (!maxPixels) { result.push(paragraph); continue; }
+      let line = '';
+      for (const word of paragraph.split(' ')) {
+        const candidate = line ? line + ' ' + word : word;
+        if (line && measureCtx.measureText(candidate).width > maxPixels) { result.push(line); line = word; } else line = candidate;
+      }
+      result.push(line);
+    }
+    return result;
+  }
+  R.measureText = function (text, style) {
+    const entry = textEntry(text, style);
+    return { w: entry.w - entry.pad * 2, h: entry.h - entry.pad * 2 };
+  };
+  R.text = function (text, x, y, style, opts) {
+    const entry = textEntry(text, style);
+    const innerW = entry.w - entry.pad * 2, innerH = entry.h - entry.pad * 2;
+    const align = style.align || 'left', valign = style.valign || 'top';
+    const left = align === 'center' ? x - innerW / 2 : align === 'right' ? x - innerW : x;
+    const top = valign === 'middle' ? y - innerH / 2 : y;
+    drawPlaced(entry, left - entry.pad, top - entry.pad, entry.w, entry.h, null, opts);
+    return { w: innerW, h: innerH };
+  };
+
+  R.originX = 0;
+  R.originY = 0;
+  R.withOrigin = function (dx, dy, fn) {
+    const was = [R.originX, R.originY, R.offX, R.offY];
+    R.originX += dx; R.originY += dy; R.offX += dx * R.scale; R.offY += dy * R.scale;
+    try { return fn(); } finally { [R.originX, R.originY, R.offX, R.offY] = was; }
+  };
+})();
+</script>
+<script>
+'use strict';
+(function () {
+  const I = Engine.input = { x: -1, y: -1, cx: -1, cy: -1, sx: -1, sy: -1, slop: 0, down: false, pressed: false, released: false, cancelled: false,
+    pressX: -1, pressY: -1, pressSX: -1, pressSY: -1,
+    keys: [], trail: [], wheel: 0, zoomable: false };
+  const TOUCH_SLOP = 24, MOUSE_SLOP = 16;
+  let queue = [];
+  let keys = [];
+  const WHEEL_NOTCH_PIXELS = 100;
+  let wheelPixels = 0;
+  const WHEEL_ZOOM = 0.0015;
+
+  I.init = function (canvas) {
+    const guard = (name, handler) => Engine.log.guard(name, e => { if (!Engine.render.contextLost()) handler(e); });
+    const wake = () => { if (Engine.wake) Engine.wake(); };
+    const push = (type, e) => {
+      const [x, y] = Engine.render.toVirtual(e.clientX, e.clientY), [cx, cy] = Engine.render.toCanvas(e.clientX, e.clientY);
+      const slop = e.pointerType === 'touch' ? Math.max(TOUCH_SLOP, e.width || 0, e.height || 0) : MOUSE_SLOP;
+      queue.push({ type, x, y, cx, cy, sx: e.clientX, sy: e.clientY, slop });
+      wake();
+      return queue[queue.length - 1];
+    };
+    const touches = new Map();
+    let pinch = null;
+    let dragFrom = null;
+    let mouseAt = null;
+    const at = e => Engine.render.toCanvas(e.clientX, e.clientY);
+    const pinchNow = () => {
+      const [a, b] = [...touches.values()];
+      return b ? { midX: (a[0] + b[0]) / 2, midY: (a[1] + b[1]) / 2, distance: Math.hypot(a[0] - b[0], a[1] - b[1]) }
+        : { midX: a[0], midY: a[1], distance: 0 };
+    };
+    const movePinch = () => {
+      const now = pinchNow();
+      if (now.distance > 0 && pinch.distance > 0) Engine.render.zoomAt(pinch.midX, pinch.midY, now.distance / pinch.distance);
+      Engine.render.panBy(now.midX - pinch.midX, now.midY - pinch.midY);
+      pinch = now;
+      wake();
+    };
+    const refreshMouse = () => { if (mouseAt) push('move', { clientX: mouseAt[0], clientY: mouseAt[1] }); };
+    const cancelPress = () => {
+      queue = queue.filter(event => event.type === 'move');
+      queue.push({ type: 'cancel' });
+      wake();
+    };
+
+    canvas.addEventListener('pointermove', guard('pointermove', e => {
+      if (touches.has(e.pointerId)) touches.set(e.pointerId, at(e));
+      if (pinch) { if (touches.has(e.pointerId)) movePinch(); return; }
+      if (e.pointerType === 'mouse') mouseAt = [e.clientX, e.clientY];
+      if (dragFrom) {
+        const p = at(e);
+        Engine.render.panBy(p[0] - dragFrom[0], p[1] - dragFrom[1]);
+        dragFrom = p;
+        refreshMouse();
+        return;
+      }
+      push('move', e);
+    }));
+    canvas.addEventListener('pointerdown', guard('pointerdown', e => {
+      if (e.pointerType === 'touch') {
+        touches.set(e.pointerId, at(e));
+        if (!pinch && touches.size >= 2 && I.zoomable) {
+          pinch = pinchNow();
+          cancelPress();
+        }
+        if (pinch) { pinch = pinchNow(); return; }
+      }
+      if ((e.button === 1 || e.button === 2) && I.zoomable) {
+        dragFrom = at(e);
+        try { canvas.setPointerCapture(e.pointerId); } catch (error) {   }
+        return;
+      }
+      if (e.button !== 0) return;
+      const event = push('down', e);
+      Engine.gui.directDown(event.x, event.y);
+      try { canvas.setPointerCapture(e.pointerId); } catch (error) {   }
+    }));
+    const endTouch = e => {
+      touches.delete(e.pointerId);
+      if (!pinch) return false;
+      pinch = touches.size > 0 ? pinchNow() : null;
+      return true;
+    };
+    canvas.addEventListener('pointerup', guard('pointerup', e => {
+      if (endTouch(e)) return;
+      if (e.button === 1 || e.button === 2) { dragFrom = null; return; }
+      if (e.button !== 0) return;
+      const event = push('up', e);
+      Engine.gui.directUp(event.x, event.y);
+    }));
+    canvas.addEventListener('pointercancel', guard('pointercancel', e => {
+      if (endTouch(e)) return;
+      dragFrom = null;
+      push('up', e);
+    }));
+    canvas.addEventListener('contextmenu', e => e.preventDefault());
+    canvas.addEventListener('wheel', guard('wheel', e => {
+      const pixels = e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1);
+      if (I.zoomable) {
+        e.preventDefault();
+        const [x, y] = at(e);
+        Engine.render.zoomAt(x, y, Math.exp(-pixels * WHEEL_ZOOM));
+        mouseAt = [e.clientX, e.clientY];
+        refreshMouse();
+        return;
+      }
+      wheelPixels += pixels;
+      wake();
+    }), { passive: false });
+    window.addEventListener('keydown', guard('keydown', e => {
+      if (e.key === 'F2' || e.key === 'F3' || e.key === 'F4') e.preventDefault();
+      keys.push(e.key);
+      wake();
+    }));
+    window.addEventListener('blur', () => { if (I.down) { queue.push({ type: 'up', x: I.x, y: I.y, cx: I.cx, cy: I.cy, sx: I.sx, sy: I.sy }); wake(); } });
+  };
+
+  I.reset = function () {
+    queue = [];
+    keys = [];
+    wheelPixels = 0;
+    I.down = I.pressed = I.released = false;
+    I.keys = [];
+    I.trail = [];
+    I.wheel = 0;
+  };
+
+  I.pending = () => queue.length > 0 || keys.length > 0;
+
+  I.acted = false;
+
+  I.beginFrame = function () {
+    I.pressed = I.released = I.cancelled = false;
+    I.trail = [];
+    I.acted = keys.length > 0;
+    const hoverX = I.x, hoverY = I.y;
+    while (queue.length > 0) {
+      const event = queue[0];
+      if (event.type === 'cancel') {
+        queue.shift();
+        I.acted = true;
+        if (I.down) { I.down = false; I.cancelled = true; }
+        continue;
+      }
+      const moved = event.x !== hoverX || event.y !== hoverY;
+      I.acted = true;
+      if (event.type !== 'move' && moved) {
+        I.x = event.x;
+        I.y = event.y;
+        I.cx = event.cx;
+        I.cy = event.cy;
+        I.sx = event.sx;
+        I.sy = event.sy;
+        I.trail.push([I.x, I.y]);
+        break;
+      }
+      queue.shift();
+      I.x = event.x;
+      I.y = event.y;
+      I.cx = event.cx;
+      I.cy = event.cy;
+      I.sx = event.sx;
+      I.sy = event.sy;
+      I.trail.push([I.x, I.y]);
+      if (event.type === 'down') {
+        if (I.released) { queue.unshift(event); break; }
+        I.down = true;
+        I.pressed = true;
+        I.slop = event.slop;
+        I.pressX = event.x; I.pressY = event.y; I.pressSX = event.sx; I.pressSY = event.sy;
+      } else if (event.type === 'up') {
+        I.down = false;
+        I.released = true;
+      }
+    }
+    I.keys = keys;
+    keys = [];
+    I.wheel = Math.trunc(wheelPixels / WHEEL_NOTCH_PIXELS);
+    wheelPixels -= I.wheel * WHEEL_NOTCH_PIXELS;
+    if (I.wheel !== 0) I.acted = true;
+  };
+})();
+</script>
+<script>
+'use strict';
+(function () {
+  const I = Engine.input, R = Engine.render;
+  const G = Engine.gui = { hot: null, hotRect: null, active: null, left: false, popup: null };
+  let nextHot = null;
+  let deferred = [], aboveDrawing = [];
+  let rects = [], nextRects = [];
+  let directPressedId = null;
+
+  G.theme = {
+    text: '#e8eaf0', textDim: '#8a93a6', panel: '#1d2330', button: '#2c3547', buttonHover: '#3a4660',
+    buttonDown: '#24406e', accent: '#4c8dff', danger: '#a83a3a', right: '#3fbf6a', wrong: '#e04848',
+    field: '#f4f1e8', fieldText: '#202020', border: '#5b6680',
+    buttonDisabled: '#252a35', accentText: '#ffffff', warning: '#ffb35c',
+    background: '#10141b', gameBackground: '#141922',
+  };
+
+  G.beginFrame = function () {
+    G.hot = nextHot;
+    nextHot = null;
+    rects = nextRects;
+    nextRects = [];
+    G.hotRect = G.hot === null ? null : rects.find(r => r.id === G.hot) || null;
+    deferred = [];
+    aboveDrawing = [];
+    if (I.keys.includes('Escape')) G.popup = null;
+  };
+
+  G.defer = fn => { deferred.push({ fn, x: R.originX, y: R.originY }); };
+  G.deferAboveDrawing = fn => { aboveDrawing.push({ fn, x: R.originX, y: R.originY }); };
+
+  G.reset = function () {
+    G.active = null;
+    directPressedId = null;
+  };
+  G.cancelClick = function () {
+    G.left = true;
+    if (directPressedId === G.active) directPressedId = null;
+  };
+
+  G.flush = function () {
+    for (const list of [aboveDrawing, deferred]) {
+      for (let i = 0; i < list.length; i++) { const d = list[i]; R.withOrigin(d.x - R.originX, d.y - R.originY, d.fn); }
+    }
+    aboveDrawing = [];
+    deferred = [];
+  };
+
+  G.buttonRects = last => (last ? rects : nextRects).filter(r => !r.region && !r.ink);
+
+  G.endFrame = function () {
+    if (!I.down) G.active = null;
+  };
+
+  const inside = (x, y, w, h) => { const px = I.x - R.originX, py = I.y - R.originY; return px >= x && px < x + w && py >= y && py < y + h; };
+  const ownedBy = (id, owner) => id === owner || id.startsWith(owner + '/');
+  const blocked = id => G.popup !== null && !ownedBy(id, G.popup);
+
+  G.region = function (id, x, y, w, h) {
+    if (inside(x, y, w, h)) nextHot = id;
+    nextRects.push({ id, x: x + R.originX, y: y + R.originY, w, h, direct: null, region: true, ink: false });
+  };
+
+  function topmostAt(x, y) {
+    for (let i = rects.length - 1; i >= 0; i--) {
+      const r = rects[i];
+      if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return r;
+    }
+    return null;
+  }
+
+  G.directDown = function (x, y) {
+    const r = topmostAt(x, y);
+    directPressedId = r && r.direct ? r.id : null;
+  };
+  G.directUp = function (x, y) {
+    const r = topmostAt(x, y);
+    const pressedId = directPressedId;
+    directPressedId = null;
+    if (!r || !r.direct || r.id !== pressedId) return;
+    try {
+      r.direct();
+    } catch (e) {
+      Engine.log.error(`Button "${r.id}" failed: ${Engine.log.describe(e)}`);
+    }
+  };
+
+  G.item = function (id, x, y, w, h, enabled = true, opts = {}) {
+    const result = { hover: false, pressed: false, held: false, left: false, clicked: false };
+    if (enabled && inside(x, y, w, h)) nextHot = id;
+    nextRects.push({ id, x: x + R.originX, y: y + R.originY, w, h, direct: null, region: false, ink: opts.ink === true });
+    if (!enabled || blocked(id)) return result;
+    result.hover = G.hot === id;
+    if (result.hover && I.pressed) {
+      G.active = id;
+      G.left = false;
+      result.pressed = true;
+    }
+    if (G.active === id && !result.hover) G.cancelClick();
+    result.held = G.active === id && I.down;
+    result.left = result.held && G.left;
+    result.clicked = I.released && G.active === id && result.hover && !G.left;
+    return result;
+  };
+
+  G.button = function (id, label, x, y, w, h, opts = {}) {
+    const enabled = opts.enabled !== false;
+    const t = G.theme;
+    const r = G.item(id, x, y, w, h, enabled);
+    if (opts.direct && enabled && !blocked(id)) nextRects[nextRects.length - 1].direct = opts.direct;
+    const fill = !enabled ? t.buttonDisabled : opts.fill ? opts.fill : r.held && !r.left ? t.buttonDown : r.hover ? t.buttonHover : t.button;
+    R.box(x, y, w, h, { fill, radius: 10 });
+    R.text(label, x + w / 2, y + h / 2, { size: opts.size || 26, color: enabled ? (opts.color || t.text) : t.textDim, align: 'center', valign: 'middle' });
+    return r.clicked && !opts.direct;
+  };
+
+  const chosen = new Map();
+  const LIST_FILL = '#ffffff';
+  G.dropdown = function (id, x, y, w, h, options, selectedValue, opts = {}) {
+    const t = G.theme;
+    const enabled = opts.enabled !== false;
+    const r = G.item(id, x, y, w, h, enabled);
+    const selected = options.find(o => o.value === selectedValue);
+    const open = G.popup === id;
+    if (opts.plain) R.box(x, y, w, h, { fill: !enabled ? t.buttonDisabled : r.hover && !open ? t.buttonHover : t.button, radius: 10 });
+    else R.box(x, y, w, h, { fill: enabled ? t.field : '#d8d6cf', stroke: r.hover || open ? t.accent : t.border, lineWidth: 3, radius: 8 });
+    const shown = opts.label || (selected ? selected.label : (opts.placeholder || '—'));
+    const labelColor = opts.plain ? (enabled ? t.text : t.textDim) : opts.label ? (enabled ? t.fieldText : '#808080') : selected ? t.fieldText : '#808080';
+    if (opts.plain) R.text(shown, x + w / 2, y + h / 2, { size: opts.size || 24, color: labelColor, align: 'center', valign: 'middle' });
+    else R.text(shown, x + 14, y + h / 2, { size: opts.size || 24, color: labelColor, valign: 'middle' });
+    G.icon('down', x + w - (opts.plain ? 16 : 24), y + h / 2, 20, '#606060');
+    if (r.clicked) G.popup = G.popup === id ? null : id;
+
+    if (G.popup === id) {
+      G.defer(() => {
+        const rowH = opts.rowH || h, listH = rowH * options.length;
+        const listY = R.originY + y + h + listH <= R.H ? y + h : y - listH;
+        if (opts.plain) R.box(x, listY, w, listH, { fill: LIST_FILL, radius: 6 });
+        else R.box(x - 2, listY - 2, w + 4, listH + 4, { fill: LIST_FILL, stroke: t.accent, lineWidth: 2, radius: 6 });
+        options.forEach((option, i) => {
+          const rowY = listY + i * rowH;
+          const optionEnabled = option.enabled !== false;
+          const row = G.item(id + '/' + i, x, rowY, w, rowH, optionEnabled);
+          if (row.hover) R.rect(x, rowY, w, rowH, '#dfe8ff');
+          R.text(option.label, x + 14, rowY + rowH / 2, { size: opts.itemSize || opts.size || 24, color: optionEnabled ? t.fieldText : '#9a9a9a', valign: 'middle' });
+          if (option.mark) {
+            G.icon(option.mark === 'right' ? 'check' : 'cross', x + w - 27, rowY + rowH / 2, 26, option.mark === 'right' ? t.right : t.wrong);
+          }
+          if (row.clicked) {
+            chosen.set(id, option.value);
+            G.popup = null;
+          }
+        });
+        if (G.popup === id && I.pressed && !(G.hot && ownedBy(G.hot, id))) G.popup = null;
+      });
+    }
+
+    if (!chosen.has(id)) return undefined;
+    const value = chosen.get(id);
+    chosen.delete(id);
+    if (Engine.wake) Engine.wake();
+    return value;
+  };
+
+  function brush(c, [ax, ay], [bx, by], [cx, cy], r0, r1) {
+    for (let i = 0; i <= 60; i++) {
+      const t = i / 60, u = 1 - t;
+      const x = u * u * ax + 2 * u * t * bx + t * t * cx, y = u * u * ay + 2 * u * t * by + t * t * cy;
+      c.moveTo(x + r0 + (r1 - r0) * t, y);
+      c.arc(x, y, r0 + (r1 - r0) * t, 0, Math.PI * 2);
+    }
+  }
+  function blade(c, [ax, ay], [bx, by], [cx, cy], r0, r1) {
+    const left = [], right = [];
+    for (let i = 0; i <= 40; i++) {
+      const t = i / 40, u = 1 - t, r = r0 + (r1 - r0) * t;
+      const x = u * u * ax + 2 * u * t * bx + t * t * cx, y = u * u * ay + 2 * u * t * by + t * t * cy;
+      const dx = 2 * u * (bx - ax) + 2 * t * (cx - bx), dy = 2 * u * (by - ay) + 2 * t * (cy - by), len = Math.hypot(dx, dy);
+      left.push([x - dy / len * r, y + dx / len * r]);
+      right.push([x + dy / len * r, y - dx / len * r]);
+    }
+    c.beginPath();
+    left.concat(right.reverse()).forEach(([x, y], i) => (i === 0 ? c.moveTo(x, y) : c.lineTo(x, y)));
+    c.closePath();
+    c.fill();
+  }
+  G.ICONS = {
+    check: c => { c.beginPath(); brush(c, [12, 60], [24, 68], [38, 88], 7.5, 8.5); brush(c, [38, 88], [52, 42], [86, 10], 8.5, 5.5); c.fill(); },
+    cross: c => { blade(c, [22, 6], [40, 44], [64, 90], 6.5, 6); blade(c, [76, 4], [42, 44], [14, 96], 6, 6.5); },
+    down: c => { c.beginPath(); c.moveTo(26, 34); c.lineTo(74, 34); c.lineTo(50, 70); c.closePath(); c.fill(); },
+  };
+  G.icon = function (name, x, y, size, color) {
+    R.picture(`icon|${name}|${color}`, x - size / 2, y - size / 2, size, size, c => {
+      c.scale(size / 100, size / 100);
+      c.fillStyle = color;
+      G.ICONS[name](c);
+    });
+  };
+
+  G.approach = (current, target, dt, speed = 12) => target + (current - target) * Math.exp(-speed * dt);
+  G.easeInOut = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+})();
+</script>
+<script>
+'use strict';
+(function () {
+  const R = Engine.render, I = Engine.input, G = Engine.gui, L = Engine.log;
+  let game = null, woken = true, moving = true, lastTime = 0, lastDrawn = 0, failures = 0, stopped = false;
+  Engine.defineGame = g => { game = g; };
+  Engine.wake = () => { woken = true; };
+
+  function loop(now) {
+    requestAnimationFrame(loop);
+    if (!woken && !moving && !I.pending() && now - lastDrawn < 1000) return;
+    woken = false;
+    const dt = frameStep(Math.max(0, (now - lastTime) / 1000));
+    lastTime = now;
+    lastDrawn = now;
+    runFrame(dt, now);
+  }
+  const gaps = [];
+  let frameTime = 1 / 60, debt = 0;
+  function frameStep(raw) {
+    if (raw > 4 * frameTime) { debt = 0; return Math.min(0.1, raw); }
+    gaps.push(raw);
+    if (gaps.length > 31) gaps.shift();
+    if (gaps.length >= 5) frameTime = gaps.slice().sort((a, b) => a - b)[gaps.length >> 1];
+    debt += raw;
+    const step = Math.max(1, Math.round(debt / frameTime)) * frameTime;
+    debt = Math.max(-frameTime, Math.min(frameTime, debt - step));
+    return step;
+  }
+  Engine.runFrame = (dt, now = performance.now()) => runFrame(dt, now);
+
+  function runFrame(dt, now) {
+    I.beginFrame();
+    G.beginFrame();
+    R.begin('#000000');
+    if (stopped) { drawStopped(); return; }
+    try {
+      moving = game.frame(dt, now / 1000) === true;
+      G.flush();
+      failures = 0;
+    } catch (e) {
+      L.error('Frame failed: ' + L.describe(e));
+      if (++failures >= 3) stopped = true;
+    }
+    G.endFrame();
+    if (I.acted) woken = true;
+  }
+
+  function drawStopped() {
+    R.text('Something went wrong. Reload the page; the game was saved.', R.W / 2, R.H / 2,
+      { size: 16, color: '#e8eaf0', align: 'center', valign: 'middle', maxWidth: R.W - 40 });
+    const last = L.entries.filter(e => e.level === 'error').pop();
+    if (last) R.text(last.text, R.W / 2, R.H / 2 + 40, { size: 12, color: '#a0a0a0', align: 'center', maxWidth: R.W - 40 });
+  }
+
+  window.addEventListener('load', L.guard('load', () => {
+    R.init(document.getElementById('screen'));
+    I.init(R.canvas);
+    I.zoomable = true;
+    game.init();
+    window.addEventListener('resize', () => { woken = true; });
+    requestAnimationFrame(loop);
+  }));
+})();
+</script>
+<!-- Game -->
+<script>
+'use strict';
+
+const CELLS = 15, SIZE = 2 * CELLS + 1, TILES = SIZE * SIZE;
+const WALL = 0, FLOOR = 1, UNKNOWN = 2;
+const DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0];
+const STEP = [-SIZE, 1, SIZE, -1];
+const CENTRE = CELLS >> 1;
+
+const tileAt = (x, y) => y * SIZE + x;
+const tileX = t => t % SIZE;
+const tileY = t => (t / SIZE) | 0;
+const cellAt = (cx, cy) => cy * CELLS + cx;
+const cellX = c => c % CELLS;
+const cellY = c => (c / CELLS) | 0;
+const cellTile = c => tileAt(2 * cellX(c) + 1, 2 * cellY(c) + 1);
+const nearestCell = t => cellAt(Math.min(CELLS - 1, tileX(t) >> 1), Math.min(CELLS - 1, tileY(t) >> 1));
+const ringOf = c => Math.round(Math.hypot(cellX(c) - CENTRE, cellY(c) - CENTRE));
+const manhattan = (a, b) => Math.abs(tileX(a) - tileX(b)) + Math.abs(tileY(a) - tileY(b));
+const chebyshev = (a, b) => Math.max(Math.abs(tileX(a) - tileX(b)), Math.abs(tileY(a) - tileY(b)));
+
+const EGG_CELL = cellAt(CENTRE, CENTRE), EGG_TILE = cellTile(EGG_CELL);
+const ENTRANCE_CELL = cellAt(CENTRE, CELLS - 1), ENTRANCE_TILE = cellTile(ENTRANCE_CELL);
+const DOOR_TILE = tileAt(2 * CENTRE + 1, SIZE - 1);
+const EGG_GLOW = 2;
+
+const CON_TILE = [], CON_A = [], CON_B = [];
+const TILE_CON = new Int32Array(TILES).fill(-1);
+const CELL_CON = new Int32Array(CELLS * CELLS * 4).fill(-1);
+(function () {
+  for (let cy = 0; cy < CELLS; cy++) for (let cx = 0; cx < CELLS; cx++) {
+    const c = cellAt(cx, cy);
+    if (cx < CELLS - 1) addConnector(c, cellAt(cx + 1, cy), tileAt(2 * cx + 2, 2 * cy + 1), 1);
+    if (cy < CELLS - 1) addConnector(c, cellAt(cx, cy + 1), tileAt(2 * cx + 1, 2 * cy + 2), 2);
+  }
+  function addConnector(a, b, t, d) {
+    const k = CON_TILE.length;
+    CON_TILE.push(t); CON_A.push(a); CON_B.push(b);
+    TILE_CON[t] = k;
+    CELL_CON[a * 4 + d] = k;
+    CELL_CON[b * 4 + ((d + 2) & 3)] = k;
+  }
+})();
+const CON_COUNT = CON_TILE.length;
+
+function emptyLayout() {
+  const L = new Uint8Array(TILES);
+  for (let c = 0; c < CELLS * CELLS; c++) L[cellTile(c)] = FLOOR;
+  L[DOOR_TILE] = FLOOR;
+  return L;
+}
+const isOpen = (L, k) => L[CON_TILE[k]] === FLOOR;
+const usable = (L, k) => L[cellTile(CON_A[k])] === FLOOR && L[cellTile(CON_B[k])] === FLOOR;
+function isFixedTile(t) {
+  const x = tileX(t), y = tileY(t);
+  return x === 0 || y === 0 || x === SIZE - 1 || y === SIZE - 1 || ((x & 1) && (y & 1));
+}
+const isPillar = t => !(tileX(t) & 1) && !(tileY(t) & 1);
+
+function neighbour(t, d) {
+  const x = tileX(t) + DX[d], y = tileY(t) + DY[d];
+  return x < 0 || y < 0 || x >= SIZE || y >= SIZE ? -1 : tileAt(x, y);
+}
+
+function random(r) {
+  let t = (r.seed = (r.seed + 0x6D2B79F5) | 0);
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const randomInt = (r, n) => Math.floor(random(r) * n);
+function shuffle(r, list) {
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = randomInt(r, i + 1);
+    const swap = list[i]; list[i] = list[j]; list[j] = swap;
+  }
+  return list;
+}
+
+function ufMake(n) {
+  const parent = new Int32Array(n);
+  for (let i = 0; i < n; i++) parent[i] = i;
+  return parent;
+}
+function ufFind(parent, a) {
+  while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; }
+  return a;
+}
+function ufJoin(parent, a, b) {
+  a = ufFind(parent, a); b = ufFind(parent, b);
+  if (a !== b) parent[b] = a;
+  return a;
+}
+
+const searchQueue = new Int32Array(TILES), searchSeen = new Uint8Array(TILES);
+function reachable(grid, from, to) {
+  searchSeen.fill(0);
+  let head = 0, tail = 0;
+  searchQueue[tail++] = from;
+  searchSeen[from] = 1;
+  while (head < tail) {
+    const t = searchQueue[head++];
+    if (t === to) return true;
+    for (let d = 0; d < 4; d++) {
+      const n = neighbour(t, d);
+      if (n >= 0 && !searchSeen[n] && grid[n] !== WALL) { searchSeen[n] = 1; searchQueue[tail++] = n; }
+    }
+  }
+  return false;
+}
+function distancesFrom(grid, from, out) {
+  out.fill(-1);
+  let head = 0, tail = 0;
+  searchQueue[tail++] = from;
+  out[from] = 0;
+  while (head < tail) {
+    const t = searchQueue[head++];
+    for (let d = 0; d < 4; d++) {
+      const n = neighbour(t, d);
+      if (n >= 0 && out[n] < 0 && grid[n] !== WALL) { out[n] = out[t] + 1; searchQueue[tail++] = n; }
+    }
+  }
+  return out;
+}
+</script>
+<script>
+'use strict';
+const NEAR = 2, NEAR_STEPS = 2;
+const NEVER = -1000000000;
+
+const lightQueue = new Int32Array(TILES), lightDepth = new Int32Array(TILES);
+const litMark = new Int32Array(TILES).fill(-1), floorSeen = new Uint8Array(TILES);
+let litStamp = 0;
+
+function forEachLit(L, pos, reach, light) {
+  litStamp++;
+  const px = tileX(pos), py = tileY(pos);
+  const mark = t => { if (litMark[t] !== litStamp) { litMark[t] = litStamp; light(t); } };
+  const inSquare = (x, y) => Math.abs(x - px) <= NEAR && Math.abs(y - py) <= NEAR && x >= 0 && y >= 0 && x < SIZE && y < SIZE;
+  let head = 0, tail = 0;
+  floorSeen.fill(0);
+  lightQueue[tail++] = pos; lightDepth[pos] = 0; floorSeen[pos] = 1;
+  while (head < tail) {
+    const t = lightQueue[head++];
+    if (lightDepth[t] === NEAR_STEPS) continue;
+    for (let d = 0; d < 4; d++) {
+      const x = tileX(t) + DX[d], y = tileY(t) + DY[d];
+      if (!inSquare(x, y)) continue;
+      const n = tileAt(x, y);
+      if (L[n] === FLOOR && !floorSeen[n]) { floorSeen[n] = 1; lightDepth[n] = lightDepth[t] + 1; lightQueue[tail++] = n; }
+    }
+  }
+  for (let i = 0; i < tail; i++) {
+    const t = lightQueue[i], x = tileX(t), y = tileY(t);
+    mark(t);
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!(dx || dy) || !inSquare(x + dx, y + dy)) continue;
+      mark(tileAt(x + dx, y + dy));
+    }
+  }
+  for (let d = 0; d < 4; d++) {
+    let x = px, y = py;
+    for (let k = 1; k <= reach; k++) {
+      x += DX[d]; y += DY[d];
+      if (x < 0 || y < 0 || x >= SIZE || y >= SIZE) break;
+      const t = tileAt(x, y);
+      mark(t);
+      if (L[t] !== FLOOR || k === reach) break;
+      for (const side of [(d + 1) & 3, (d + 3) & 3]) {
+        const sx = x + DX[side], sy = y + DY[side];
+        if (sx >= 0 && sy >= 0 && sx < SIZE && sy < SIZE) mark(tileAt(sx, sy));
+      }
+    }
+  }
+}
+
+const EGG_GLOW_TILES = [];
+for (let y = tileY(EGG_TILE) - EGG_GLOW; y <= tileY(EGG_TILE) + EGG_GLOW; y++)
+  for (let x = tileX(EGG_TILE) - EGG_GLOW; x <= tileX(EGG_TILE) + EGG_GLOW; x++) EGG_GLOW_TILES.push(tileAt(x, y));
+
+function updateSight(st, p) {
+  const see = t => { st.lastLit[t] = st.clock; st.memory[t] = st.layout[t]; };
+  forEachLit(st.layout, st.pos, p.reach, see);
+  for (const t of EGG_GLOW_TILES) see(t);
+}
+
+const lingerTicks = p => p.linger * p.tick;
+const isHatched = st => st.log.eggAt >= 0;
+const isVisible = (st, p, t) => isHatched(st) || st.clock - st.lastLit[t] < lingerTicks(p);
+
+function visibleMask(st, p, out) {
+  const hatched = isHatched(st), ticks = lingerTicks(p);
+  for (let t = 0; t < TILES; t++) out[t] = hatched || st.clock - st.lastLit[t] < ticks ? 1 : 0;
+  return out;
+}
+
+const trustGrid = new Uint8Array(TILES);
+function trustedMemory(st, p) {
+  if (isHatched(st)) return st.memory;
+  const since = st.changeClock - lingerTicks(p), settled = st.phase === SHIFTING && st.settleClocks ? st.settleClocks : [];
+  for (let t = 0; t < TILES; t++) {
+    let sure = isFixedTile(t) || st.lastLit[t] > since;
+    if (!sure && st.phase === SHIFTING && st.pocket && st.pocket[t]) sure = st.lastLit[t] > st.pocketClock - lingerTicks(p);
+    if (!sure && settled.length > 0) {
+      const band = tileBand(p, t);
+      sure = band < settled.length && st.lastLit[t] > settled[band] - lingerTicks(p);
+    }
+    trustGrid[t] = sure ? st.memory[t] : isPillar(t) ? WALL : UNKNOWN;
+  }
+  return trustGrid;
+}
+
+const provedBlocked = (st, p, to) => !reachable(trustedMemory(st, p), st.pos, to);
+
+const looseGrid = new Uint8Array(TILES), looseFrom = new Int32Array(TILES);
+function provedBlockedLoosely(st, p, to) {
+  looseGrid.set(trustedMemory(st, p));
+  looseFrom.fill(-2);
+  const queue = [st.pos];
+  looseFrom[st.pos] = -1;
+  for (let head = 0; head < queue.length && looseFrom[to] === -2; head++) {
+    const t = queue[head];
+    for (let d = 0; d < 4; d++) {
+      const n = neighbour(t, d);
+      if (n >= 0 && looseFrom[n] === -2 && looseGrid[n] !== WALL) { looseFrom[n] = t; queue.push(n); }
+    }
+  }
+  if (looseFrom[to] === -2) return true;
+  for (let t = looseFrom[to]; t >= 0 && t !== st.pos; t = looseFrom[t]) {
+    if (looseGrid[t] !== UNKNOWN) continue;
+    looseGrid[t] = WALL;
+    const cut = !reachable(looseGrid, st.pos, to);
+    looseGrid[t] = UNKNOWN;
+    if (cut) return true;
+  }
+  return false;
+}
+
+function newMemory() { return new Uint8Array(TILES).fill(UNKNOWN); }
+function newLastLit() { return new Int32Array(TILES).fill(NEVER); }
+</script>
+<script>
+'use strict';
+
+const INF = 0x3fffffff;
+const planDist = new Int32Array(TILES);
+const buckets = [];
+
+const enterCost = (memory, t, target, p) =>
+  memory[t] === FLOOR ? 1 : memory[t] === UNKNOWN ? p.unknownCost : t === target ? 1 : INF;
+
+function planFrom(memory, target, p) {
+  planDist.fill(INF);
+  planDist[target] = 0;
+  for (const b of buckets) b.length = 0;
+  const put = (d, t) => { while (buckets.length <= d) buckets.push([]); buckets[d].push(t); };
+  put(0, target);
+  for (let d = 0; d < buckets.length; d++) {
+    const bucket = buckets[d];
+    for (let i = 0; i < bucket.length; i++) {
+      const t = bucket[i];
+      if (planDist[t] !== d) continue;
+      const cost = enterCost(memory, t, target, p);
+      if (cost === INF) continue;
+      for (let dir = 0; dir < 4; dir++) {
+        const n = neighbour(t, dir);
+        if (n < 0 || memory[n] === WALL) continue;
+        const nd = d + cost;
+        if (nd < planDist[n]) { planDist[n] = nd; put(nd, n); }
+      }
+    }
+  }
+  return planDist;
+}
+
+function nextStep(memory, pos, target, p) {
+  let best = -1, bestCost = INF;
+  for (let dir = 0; dir < 4; dir++) {
+    const n = neighbour(pos, dir);
+    if (n < 0 || planDist[n] >= INF) continue;
+    const cost = enterCost(memory, n, target, p);
+    if (cost >= INF) continue;
+    if (cost + planDist[n] < bestCost) { bestCost = cost + planDist[n]; best = n; }
+  }
+  return best;
+}
+
+const MOVED = 0, ARRIVED = 1, NO_WAY = 2, DETOUR = 3, BEFORE_WALL = 4;
+
+function startWalk(st, target) { st.walk = { target, expected: INF }; }
+
+function walkStep(st, p) {
+  const w = st.walk, target = w.target;
+  if (st.pos === target) { st.walk = null; return ARRIVED; }
+  const memory = trustedMemory(st, p);
+  planFrom(memory, target, p);
+  const left = planDist[st.pos];
+  if (left >= INF) { st.walk = null; return NO_WAY; }
+  if (w.expected < INF && left > w.expected + p.detour) { st.walk = null; return DETOUR; }
+  const next = nextStep(memory, st.pos, target, p);
+  if (next === target && memory[target] === WALL) { st.walk = null; return BEFORE_WALL; }
+  w.expected = left - enterCost(memory, next, target, p);
+  st.pos = next;
+  st.turn++;
+  st.steps++;
+  return MOVED;
+}
+</script>
+<script>
+'use strict';
+
+const CELL_COUNT = CELLS * CELLS;
+const inChamber = c => ringOf(c) <= 1;
+
+function openConnector(L, uf, k) { L[CON_TILE[k]] = FLOOR; ufJoin(uf, CON_A[k], CON_B[k]); }
+
+function kruskal(r, L, uf, list, allowed) {
+  for (const k of shuffle(r, list.slice())) {
+    const a = ufFind(uf, CON_A[k]), b = ufFind(uf, CON_B[k]);
+    if (a !== b && allowed(a, b)) openConnector(L, uf, k);
+  }
+}
+
+function addLoops(r, L, uf, list, share) {
+  for (const k of list)
+    if (!isOpen(L, k) && ufFind(uf, CON_A[k]) === ufFind(uf, CON_B[k]) && random(r) < share) L[CON_TILE[k]] = FLOOR;
+}
+
+function growRegion(r, L, uf, member, size, newest, canUse) {
+  const frontier = [];
+  let count = 0;
+  const addFrontier = c => {
+    for (let d = 0; d < 4; d++) { const k = CELL_CON[c * 4 + d]; if (k >= 0) frontier.push(k); }
+  };
+  for (let c = 0; c < CELL_COUNT; c++) if (member[c]) { count++; addFrontier(c); }
+  while (count < size && frontier.length > 0) {
+    const i = random(r) < newest ? frontier.length - 1 : randomInt(r, frontier.length);
+    const k = frontier[i];
+    frontier[i] = frontier[frontier.length - 1];
+    frontier.pop();
+    const outside = member[CON_A[k]] ? CON_B[k] : CON_A[k];
+    if (member[outside] || !canUse(k, outside)) continue;
+    openConnector(L, uf, k);
+    member[outside] = 1;
+    count++;
+    addFrontier(outside);
+  }
+  return count;
+}
+
+function makeFirstLayout(r, p) {
+  const L = emptyLayout();
+  const shapes = caveShape(r, p), alive = shapes.small;
+  const caveTiles = new Uint8Array(TILES);
+  for (let c = 0; c < CELL_COUNT; c++) if (shapes.full[c]) caveTiles[cellTile(c)] = 1;
+  for (let c = 0; c < CELL_COUNT; c++) if (!alive[c]) L[cellTile(c)] = WALL;
+  const uf = ufMake(CELL_COUNT);
+  const [room, roomCount, roomCell] = makeRooms(r, L, uf, p);
+  const inEgg = new Uint8Array(CELL_COUNT);
+  for (let c = 0; c < CELL_COUNT; c++) if (inChamber(c)) inEgg[c] = 1;
+  const all = [...Array(CON_COUNT).keys()].filter(k => usable(L, k));
+  kruskal(r, L, uf, all.filter(k => inChamber(CON_A[k]) && inChamber(CON_B[k])), () => true);
+  growRegion(r, L, uf, inEgg, 9 + p.eggExtra, p.newest, (k, c) => alive[c] && !roomCell[c] && ringOf(c) <= p.eggRings);
+  const outside = all.filter(k => !inEgg[CON_A[k]] && !inEgg[CON_B[k]]);
+  kruskal(r, L, uf, outside, () => true);
+  addLoops(r, L, uf, outside, p.loopsOutside);
+  separateIsland(r, L, inEgg);
+  let regionSize = 0;
+  for (let c = 0; c < CELL_COUNT; c++) if (!inEgg[c] && alive[c]) regionSize++;
+  return { layout: L, regionSize, eggRegion: inEgg, room, rooms: roomCount, caveTiles };
+}
+
+function layoutMisfit(made, p) {
+  const necks = inCave => {
+    const stem = c => cellX(c) === CENTRE && cellY(c) >= CELLS - 3;
+    let total = 0, count = 0;
+    for (let c = 0; c < CELL_COUNT; c++) if (inCave(c)) total++;
+    for (let cut = 0; cut < CELL_COUNT; cut++) {
+      if (!inCave(cut) || stem(cut) || cut === EGG_CELL) continue;
+      const seen = new Uint8Array(CELL_COUNT), stack = [EGG_CELL];
+      seen[EGG_CELL] = 1; seen[cut] = 1;
+      let reached = 1;
+      while (stack.length) {
+        const c = stack.pop();
+        for (let d = 0; d < 4; d++) {
+          const k = CELL_CON[c * 4 + d];
+          if (k < 0) continue;
+          const n = CON_A[k] === c ? CON_B[k] : CON_A[k];
+          if (!seen[n] && inCave(n)) { seen[n] = 1; reached++; stack.push(n); }
+        }
+      }
+      if (reached < total - 1) count++;
+    }
+    return count;
+  };
+  return (necks(c => made.layout[cellTile(c)] === FLOOR) + necks(c => made.caveTiles[cellTile(c)] === 1)) * 10 +
+    Math.max(0, p.rooms[0] - made.rooms);
+}
+
+function caveShape(r, p) {
+  const phase = [random(r), random(r), random(r)].map(x => x * Math.PI * 2);
+  const radius = a => Math.max(CENTRE - 1.6, Math.min(CENTRE + 0.45,
+    CENTRE - 0.25 + 0.45 * Math.sin(3 * a + phase[0]) + 0.3 * Math.sin(5 * a + phase[1]) + 0.25 * Math.sin(2 * a + phase[2])));
+  const shape = shrink => {
+    const inside = new Uint8Array(CELL_COUNT);
+    for (let c = 0; c < CELL_COUNT; c++) {
+      const dx = cellX(c) - CENTRE, dy = cellY(c) - CENTRE, a = Math.atan2(dy, dx);
+      const limit = Math.min(radius(a), Math.max(p.eggRings + 1.6, radius(a) - shrink));
+      if (Math.hypot(dx, dy) <= limit) inside[c] = 1;
+    }
+    for (let k = 0; k < 3; k++) inside[cellAt(CENTRE, CELLS - 1 - k)] = 1;
+    for (const c of bigRoomCells()) inside[c] = 1;
+    const alive = new Uint8Array(CELL_COUNT), stack = [EGG_CELL];
+    alive[EGG_CELL] = 1;
+    while (stack.length) {
+      const c = stack.pop();
+      for (let d = 0; d < 4; d++) {
+        const k = CELL_CON[c * 4 + d];
+        if (k < 0) continue;
+        const n = CON_A[k] === c ? CON_B[k] : CON_A[k];
+        if (inside[n] && !alive[n]) { alive[n] = 1; stack.push(n); }
+      }
+    }
+    return alive;
+  };
+  const full = shape(0), small = shape(p.phase1Shrink);
+  for (let c = 0; c < CELL_COUNT; c++) if (small[c]) full[c] = 1;
+  return { full, small };
+}
+
+function growCave(L, caveTiles, still) {
+  for (let c = 0; c < CELL_COUNT; c++) {
+    const t = cellTile(c);
+    if (caveTiles[t] && L[t] === WALL && !still[t]) L[t] = FLOOR;
+  }
+}
+
+const ROOM_EMPTY = 0, ROOM_COLUMNS = 1, ROOM_HALL = 2;
+const BIG_ROOM = { x0: CENTRE - 2, y0: CELLS - 4, w: 5, h: 2 };
+const BIG_SHAPES = [[5, 2], [2, 5], [4, 2], [2, 4], [3, 3]];
+const bigRoomCells = () => blockCells(BIG_ROOM.x0, BIG_ROOM.y0, BIG_ROOM.w, BIG_ROOM.h);
+function blockCells(x0, y0, w, h) {
+  if (x0 < 0 || y0 < 0 || x0 + w > CELLS || y0 + h > CELLS) return [];
+  const cells = [];
+  for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) cells.push(cellAt(x, y));
+  return cells;
+}
+function blockInside(x0, y0, w, h) {
+  const tiles = [];
+  for (let ty = 2 * y0 + 1; ty <= 2 * (y0 + h) - 1; ty++) for (let tx = 2 * x0 + 1; tx <= 2 * (x0 + w) - 1; tx++)
+    if (!((tx & 1) && (ty & 1))) tiles.push(tileAt(tx, ty));
+  return tiles;
+}
+function carveRoom(r, L, uf, room, id, x0, y0, w, h, kind) {
+  for (const t of blockInside(x0, y0, w, h)) {
+    room[t] = id;
+    if (TILE_CON[t] >= 0) { L[t] = FLOOR; if (uf) ufJoin(uf, CON_A[TILE_CON[t]], CON_B[TILE_CON[t]]); }
+    else if (kind === ROOM_EMPTY || (kind === ROOM_COLUMNS && random(r) >= 0.4)) L[t] = FLOOR;
+  }
+}
+function takeCells(taken, cells) {
+  for (const c of cells) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    const x = cellX(c) + dx, y = cellY(c) + dy;
+    if (x >= 0 && y >= 0 && x < CELLS && y < CELLS) taken[cellAt(x, y)] = 1;
+  }
+}
+function roomTaken(room) {
+  const taken = new Uint8Array(CELL_COUNT);
+  for (const cells of roomCellsOf(room).values()) takeCells(taken, cells);
+  return taken;
+}
+function roomFits(L, taken, still, x0, y0, w, h, p) {
+  const cells = blockCells(x0, y0, w, h);
+  if (cells.length === 0) return null;
+  const fits = cells.every(c => L[cellTile(c)] === FLOOR && ringOf(c) >= p.roomRings &&
+    !taken[c] && Math.abs(cellX(c) - CENTRE) + Math.abs(cellY(c) - (CELLS - 1)) > 2);
+  if (!fits || (still && blockInside(x0, y0, w, h).some(t => still[t]))) return null;
+  return cells;
+}
+function makeRooms(r, L, uf, p) {
+  const room = new Uint8Array(TILES), taken = new Uint8Array(CELL_COUNT), roomCell = new Uint8Array(CELL_COUNT);
+  const B = BIG_ROOM;
+  for (const c of bigRoomCells()) roomCell[c] = 1;
+  takeCells(taken, bigRoomCells());
+  carveRoom(r, L, uf, room, 1, B.x0, B.y0, B.w, B.h, random(r) < 0.5 ? ROOM_EMPTY : ROOM_COLUMNS);
+  const count = p.rooms[0] + randomInt(r, p.rooms[1] - p.rooms[0] + 1);
+  let made = 0;
+  for (let attempt = 0; attempt < 400 && made < count; attempt++) {
+    const w = 2 + randomInt(r, 2), h = 2 + randomInt(r, 2);
+    const x0 = randomInt(r, CELLS - w + 1), y0 = randomInt(r, CELLS - h + 1);
+    const cells = roomFits(L, taken, null, x0, y0, w, h, p);
+    if (!cells) continue;
+    takeCells(taken, cells);
+    for (const c of cells) roomCell[c] = 1;
+    made++;
+    carveRoom(r, L, uf, room, made + 1, x0, y0, w, h, randomInt(r, 3));
+  }
+  return [room, made, roomCell];
+}
+
+function markRoomPast(room, past) {
+  for (const cells of roomCellsOf(room).values()) for (const c of cells) past[cellTile(c)] = 1;
+}
+function newRoomId(room) {
+  const used = new Uint8Array(256);
+  for (let t = 0; t < TILES; t++) used[room[t]] = 1;
+  for (let id = 1; id < 256; id++) if (!used[id]) return id;
+  return 0;
+}
+function addRoom(r, L, room, past, x0, y0, w, h, big) {
+  const id = newRoomId(room);
+  if (!id) return false;
+  carveRoom(r, L, null, room, id, x0, y0, w, h, big ? (random(r) < 0.5 ? ROOM_EMPTY : ROOM_COLUMNS) : randomInt(r, 3));
+  for (const c of blockCells(x0, y0, w, h)) past[cellTile(c)] = 1;
+  return true;
+}
+function addRandomRooms(r, L, room, past, still, count, p, ok) {
+  const taken = roomTaken(room);
+  let made = 0;
+  for (let attempt = 0; attempt < 400 && made < count; attempt++) {
+    const w = 2 + randomInt(r, 2), h = 2 + randomInt(r, 2);
+    const x0 = randomInt(r, CELLS - w + 1), y0 = randomInt(r, CELLS - h + 1);
+    const cells = roomFits(L, taken, still, x0, y0, w, h, p);
+    if (!cells || !ok(cells) || !addRoom(r, L, room, past, x0, y0, w, h, false)) continue;
+    takeCells(taken, cells);
+    made++;
+  }
+  return made;
+}
+function bestBigRoom(r, L, room, still, p, rate, taken = roomTaken(room)) {
+  let best = null, bestScore = Infinity;
+  BIG_SHAPES.forEach(([w, h], i) => {
+    for (let y0 = 0; y0 + h <= CELLS; y0++) for (let x0 = 0; x0 + w <= CELLS; x0++) {
+      const cells = roomFits(L, taken, still, x0, y0, w, h, p);
+      if (!cells) continue;
+      const rated = rate(cells);
+      if (!rated) continue;
+      const score = rated.score + 3 * (i >> 1) + random(r) * 0.5;
+      if (score < bestScore) { bestScore = score; best = { x0, y0, w, h, cells, rated }; }
+    }
+  });
+  return best;
+}
+
+function roomCellsOf(room) {
+  const cells = new Map();
+  for (let t = 0; t < TILES; t++) {
+    if (!room[t]) continue;
+    if (!cells.has(room[t])) cells.set(room[t], new Set());
+    for (let d = 0; d < 4; d++) {
+      const n = neighbour(t, d);
+      if (n >= 0 && (tileX(n) & 1) && (tileY(n) & 1)) cells.get(room[t]).add(nearestCell(n));
+    }
+  }
+  return new Map([...cells].map(([id, set]) => [id, [...set]]));
+}
+function knitRoomAway(r, L, room, id, p) {
+  const list = [];
+  for (let t = 0; t < TILES; t++) {
+    if (room[t] !== id) continue;
+    room[t] = 0;
+    L[t] = WALL;
+    if (TILE_CON[t] >= 0) list.push(TILE_CON[t]);
+  }
+  const uf = ufMake(CELL_COUNT);
+  kruskal(r, L, uf, list, () => true);
+  addLoops(r, L, uf, list, p.loopsOutside);
+}
+function dissolveRooms(L, room, keep, still) {
+  const gone = new Uint8Array(TILES);
+  for (let t = 0; t < TILES; t++) if (room[t] && !keep.has(room[t]) && !still[t]) gone[t] = 1;
+  for (let t = 0; t < TILES; t++) {
+    if (!gone[t] || TILE_CON[t] < 0) continue;
+    for (let d = 0; d < 4; d++) {
+      const n = neighbour(t, d);
+      if (n >= 0 && !(tileX(n) & 1) && !(tileY(n) & 1) && room[n] && !gone[n] && L[n] === FLOOR) gone[t] = 0;
+    }
+  }
+  for (let t = 0; t < TILES; t++) {
+    if (!gone[t]) continue;
+    room[t] = 0;
+    if (TILE_CON[t] < 0) L[t] = WALL;
+  }
+}
+
+const islandFrom = new Int32Array(TILES);
+function separateIsland(r, L, inEgg) {
+  const isBorderTile = t => tileX(t) === 0 || tileY(t) === 0 || tileX(t) === SIZE - 1 || tileY(t) === SIZE - 1;
+  const outsideConnector = t => TILE_CON[t] >= 0 && usable(L, TILE_CON[t]) && !inEgg[CON_A[TILE_CON[t]]] && !inEgg[CON_B[TILE_CON[t]]];
+  for (let round = 0; round < 400; round++) {
+    islandFrom.fill(-2);
+    const queue = [];
+    for (let c = 0; c < CELL_COUNT; c++) {
+      if (!inEgg[c]) continue;
+      const cx = tileX(cellTile(c)), cy = tileY(cellTile(c));
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const t = tileAt(cx + dx, cy + dy);
+        if (L[t] === WALL && islandFrom[t] === -2) { islandFrom[t] = -1; queue.push(t); }
+      }
+    }
+    let reached = -1;
+    for (let head = 0; head < queue.length && reached < 0; head++) {
+      const t = queue[head];
+      for (let d = 0; d < 4; d++) {
+        const n = neighbour(t, d);
+        if (n < 0 || L[n] !== WALL || islandFrom[n] !== -2) continue;
+        islandFrom[n] = t;
+        if (isBorderTile(n)) { reached = n; break; }
+        queue.push(n);
+      }
+    }
+    if (reached < 0) return true;
+    const chain = [];
+    for (let t = reached; t >= 0; t = islandFrom[t]) chain.push(t);
+    const cut = chain.reverse().find(outsideConnector);
+    if (cut === undefined) return false;
+    L[cut] = FLOOR;
+  }
+  return false;
+}
+
+function connectorBetween(a, b) {
+  for (let d = 0; d < 4; d++) {
+    const k = CELL_CON[a * 4 + d];
+    if (k >= 0 && (CON_A[k] === b || CON_B[k] === b)) return k;
+  }
+  throw new Error('cells ' + a + ' and ' + b + ' are not neighbours');
+}
+
+function frozenSets(L, frozen) {
+  const uf = ufMake(CELL_COUNT);
+  for (let k = 0; k < CON_COUNT; k++) if (frozen[CON_TILE[k]] && isOpen(L, k)) ufJoin(uf, CON_A[k], CON_B[k]);
+  return uf;
+}
+
+function makeTrapLayout(r, L0, frozen, playerCell, p) {
+  const L = L0.slice();
+  for (let k = 0; k < CON_COUNT; k++) if (!frozen[CON_TILE[k]]) L[CON_TILE[k]] = WALL;
+  const uf = frozenSets(L, frozen);
+  const player = ufFind(uf, playerCell);
+  if (player === ufFind(uf, EGG_CELL) || player === ufFind(uf, ENTRANCE_CELL)) return null;
+  const member = new Uint8Array(CELL_COUNT);
+  for (let c = 0; c < CELL_COUNT; c++) if (ufFind(uf, c) === player) member[c] = 1;
+  const forbidden = c => { const s = ufFind(uf, c); return s === ufFind(uf, EGG_CELL) || s === ufFind(uf, ENTRANCE_CELL); };
+  let start = 0;
+  for (let c = 0; c < CELL_COUNT; c++) start += member[c];
+  const size = growRegion(r, L, uf, member, Math.max(p.trapRegion, start + p.trapFresh), p.newest, (k, c) => !frozen[CON_TILE[k]] && !forbidden(c) && !inChamber(c));
+  const playerRoot = () => ufFind(uf, playerCell);
+  const free = [];
+  for (let k = 0; k < CON_COUNT; k++) if (!frozen[CON_TILE[k]]) free.push(k);
+  kruskal(r, L, uf, free, (a, b) => a !== playerRoot() && b !== playerRoot());
+  addLoops(r, L, uf, free, p.loopsOutside);
+  let regionSize = 0;
+  for (let c = 0; c < CELL_COUNT; c++) if (ufFind(uf, c) === playerRoot()) regionSize++;
+  return { layout: L, regionSize, grown: size };
+}
+
+const bandOf = (p, c) => p.bands[ringOf(c)];
+function tileBand(p, t) {
+  const k = TILE_CON[t];
+  return k >= 0 ? Math.min(bandOf(p, CON_A[k]), bandOf(p, CON_B[k])) : bandOf(p, nearestCell(t));
+}
+const isGateConnector = (p, k) => bandOf(p, CON_A[k]) !== bandOf(p, CON_B[k]);
+const touchesEntrance = k => CON_A[k] === ENTRANCE_CELL || CON_B[k] === ENTRANCE_CELL;
+const angleOf = t => Math.atan2(tileY(t) - tileY(EGG_TILE), tileX(t) - tileX(EGG_TILE));
+const angleBetween = (a, b) => { const d = Math.abs(a - b) % (2 * Math.PI); return Math.min(d, 2 * Math.PI - d); };
+
+function makeRingLayout(r, L0, frozen, playerTile, p, placeOk, waypoint = -1) {
+  const L = L0.slice();
+  for (let k = 0; k < CON_COUNT; k++) if (!frozen[CON_TILE[k]]) L[CON_TILE[k]] = WALL;
+  const uf = frozenSets(L, frozen);
+  const entranceRoot = () => ufFind(uf, ENTRANCE_CELL), playerCell = nearestCell(playerTile);
+  const free = [];
+  for (let k = 0; k < CON_COUNT; k++) if (!frozen[CON_TILE[k]] && !touchesEntrance(k)) free.push(k);
+  const pocket = waypoint >= 0 ? makePocket(r, L, uf, frozen, playerCell, waypoint, p) : null;
+  const inPocket = c => pocket !== null && pocket[c] === 1;
+  const wall = k => inPocket(CON_A[k]) !== inPocket(CON_B[k]);
+  const sealed = (a, b) => a === entranceRoot() || b === entranceRoot() ||
+    (pocket !== null && (a === ufFind(uf, playerCell) || b === ufFind(uf, playerCell)));
+  const inside = free.filter(k => !isGateConnector(p, k));
+  kruskal(r, L, uf, inside, (a, b) => !sealed(a, b));
+  addLoops(r, L, uf, inside, p.loopsRings);
+  const bandCount = Math.max(...p.bands) + 1;
+  const aW = waypoint >= 0 ? angleOf(cellTile(waypoint)) : 0;
+  const dir = pocket !== null ? pocket.turn : 1;
+  const turned = (t, from) => dir * Math.atan2(Math.sin(angleOf(t) - from), Math.cos(angleOf(t) - from));
+  for (let b = 0; b + 1 < bandCount; b++) {
+    const onBoundary = k => isGateConnector(p, k) && !wall(k) && !inPocket(CON_A[k]) && Math.min(bandOf(p, CON_A[k]), bandOf(p, CON_B[k])) === b;
+    let candidates;
+    if (pocket !== null) {
+      const target = aW + dir * p.spiralStep * (bandCount - 1 - b);
+      candidates = shuffle(r, free.filter(onBoundary));
+      candidates.sort((x, y) => angleBetween(angleOf(CON_TILE[x]), target) - angleBetween(angleOf(CON_TILE[y]), target));
+      candidates = shuffle(r, candidates.slice(0, 3));
+    } else candidates = shuffle(r, free.filter(k => onBoundary(k) && placeOk(k)));
+    for (let i = 0; i < Math.min(p.gates, candidates.length); i++) openConnector(L, uf, candidates[i]);
+  }
+  if (pocket !== null) {
+    const exits = free.filter(k => wall(k) && (CON_A[k] === waypoint || CON_B[k] === waypoint));
+    const outside = k => cellTile(CON_A[k] === waypoint ? CON_B[k] : CON_A[k]);
+    exits.sort((a, b) => (isGateConnector(p, a) - isGateConnector(p, b)) || (turned(outside(b), aW) - turned(outside(a), aW)));
+    if (exits.length) openConnector(L, uf, exits[0]);
+  }
+  let extra = 0;
+  const closed = shuffle(r, free.filter(k => !isOpen(L, k) && !wall(k)));
+  for (const k of closed) {
+    if (reachable(L, playerTile, EGG_TILE)) break;
+    const a = ufFind(uf, CON_A[k]), b = ufFind(uf, CON_B[k]);
+    if (a !== b && a !== entranceRoot() && b !== entranceRoot()) { openConnector(L, uf, k); extra++; }
+  }
+  return { layout: L, extra, reached: reachable(L, playerTile, EGG_TILE), pocket };
+}
+
+function makePocket(r, L, uf, frozen, playerCell, waypoint, p) {
+  const player = ufFind(uf, playerCell);
+  if (ufFind(uf, waypoint) === player || ufFind(uf, EGG_CELL) === player) return null;
+  const size = new Int32Array(CELL_COUNT);
+  for (let c = 0; c < CELL_COUNT; c++) size[ufFind(uf, c)]++;
+  const loose = c => L[cellTile(c)] === FLOOR && size[ufFind(uf, c)] === 1 && ringOf(c) >= 2 && c !== ENTRANCE_CELL;
+  const pass = k => !frozen[CON_TILE[k]] && !touchesEntrance(k) && usable(L, k);
+  const from = new Int32Array(CELL_COUNT).fill(-2), queue = [];
+  const member = new Uint8Array(CELL_COUNT);
+  for (let c = 0; c < CELL_COUNT; c++) if (ufFind(uf, c) === player) { member[c] = 1; from[c] = -1; queue.push(c); }
+  for (let head = 0; head < queue.length && from[waypoint] === -2; head++) {
+    const c = queue[head];
+    for (const d of shuffle(r, [0, 1, 2, 3])) {
+      const k = CELL_CON[c * 4 + d];
+      if (k < 0 || !pass(k)) continue;
+      const n = CON_A[k] === c ? CON_B[k] : CON_A[k];
+      if (from[n] !== -2 || !loose(n)) continue;
+      from[n] = k;
+      queue.push(n);
+    }
+  }
+  if (from[waypoint] === -2) return null;
+  let turn = 0;
+  for (let c = waypoint; from[c] >= 0; ) {
+    const k = from[c];
+    openConnector(L, uf, k);
+    member[c] = 1;
+    const n = CON_A[k] === c ? CON_B[k] : CON_A[k], a = angleOf(cellTile(c)) - angleOf(cellTile(n));
+    turn += Math.atan2(Math.sin(a), Math.cos(a));
+    c = n;
+  }
+  member.turn = turn < 0 ? -1 : 1;
+  let count = 0;
+  for (let c = 0; c < CELL_COUNT; c++) count += member[c];
+  growRegion(r, L, uf, member, count + p.pocketExtra, p.newest, (k, c) => pass(k) && loose(c));
+  return member;
+}
+</script>
+<script>
+'use strict';
+
+const ROPE_LINKS = 15, ROPE_CUT = 16;
+const MARK_ARROW = 1, MARK_CROSS = 2;
+const ITEM_NONE = 0, ITEM_BUCKET = 1, ITEM_SHOVEL = 2, ITEM_PICKAXE = 3;
+const PEBBLE_RATE = 0.45, ITEM_RATE = 1 / 40;
+
+function tileHash(seed, t, salt) {
+  let h = Math.imul(seed ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(t + 1, 0xc2b2ae35) ^ Math.imul(salt + 7, 0x27d4eb2f);
+  h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d);
+  h ^= h >>> 12; h = Math.imul(h, 0x297a2d39);
+  h ^= h >>> 15;
+  return (h >>> 0) / 4294967296;
+}
+const decorHash = (st, t, salt) => tileHash(st.seed, t, salt + 16 * st.epoch[t]);
+const hasPebbles = (st, t) => st.layout[t] === FLOOR && !st.pave[t] && decorHash(st, t, 1) < PEBBLE_RATE;
+function itemAt(st, t) {
+  if (st.layout[t] !== FLOOR || (tileX(t) & 1) === 0 || (tileY(t) & 1) === 0 || st.rope[t] !== 0) return ITEM_NONE;
+  const c = nearestCell(t);
+  if (ringOf(c) <= 1 || c === ENTRANCE_CELL) return ITEM_NONE;
+  return decorHash(st, t, 2) < ITEM_RATE ? 1 + Math.floor(decorHash(st, t, 3) * 3) : ITEM_NONE;
+}
+
+function layRope(st, tiles, loop) {
+  const link = (a, b) => {
+    for (let d = 0; d < 4; d++) if (neighbour(a, d) === b) { st.rope[a] |= 1 << d; st.rope[b] |= 1 << ((d + 2) & 3); }
+  };
+  for (let i = 1; i < tiles.length; i++) link(tiles[i - 1], tiles[i]);
+  if (loop) link(tiles[tiles.length - 1], tiles[0]);
+}
+
+function ropeWalk(st, r, start, length, avoid) {
+  let best = [start];
+  for (let i = 0; i < 24 && best.length < length; i++) {
+    const path = oneRopeWalk(st, r, start, length, avoid);
+    if (path.length > best.length) best = path;
+  }
+  return best;
+}
+function oneRopeWalk(st, r, start, length, avoid) {
+  const path = [start], on = new Set([start]);
+  let dir = -1;
+  while (path.length < length) {
+    const t = path[path.length - 1], options = [];
+    for (let d = 0; d < 4; d++) {
+      const n = neighbour(t, d);
+      if (n < 0 || st.layout[n] !== FLOOR || on.has(n) || st.rope[n] !== 0 || avoid(n)) continue;
+      options.push(d, d);
+      if (d === dir) options.push(d, d, d, d);
+    }
+    if (options.length === 0) break;
+    dir = options[randomInt(r, options.length)];
+    const n = neighbour(t, dir);
+    path.push(n); on.add(n);
+  }
+  return path;
+}
+
+function findLoop(st, r) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const start = cellTile(randomInt(r, CELLS * CELLS));
+    if (ringOf(nearestCell(start)) <= 1) continue;
+    const parent = new Map([[start, -1]]), depth = new Map([[start, 0]]), stack = [start];
+    while (stack.length) {
+      const t = stack.pop();
+      for (let d = 0; d < 4; d++) {
+        const n = neighbour(t, d);
+        if (n < 0 || st.layout[n] !== FLOOR || n === parent.get(t) || st.rope[n] !== 0) continue;
+        if (!parent.has(n)) { parent.set(n, t); depth.set(n, depth.get(t) + 1); stack.push(n); continue; }
+        const a = [], b = [];
+        let x = t, y = n;
+        while (x !== y && a.length + b.length < 60) {
+          if (depth.get(x) >= depth.get(y)) { a.push(x); x = parent.get(x); } else { b.push(y); y = parent.get(y); }
+          if (x === -1 || y === -1) break;
+        }
+        if (x !== y) continue;
+        const cycle = a.concat([x], b.reverse());
+        if (cycle.length >= 8 && cycle.length <= 40) return cycle;
+      }
+    }
+  }
+  return null;
+}
+
+function makeDecor(st) {
+  st.rope = new Uint8Array(TILES);
+  st.mark = new Uint8Array(TILES);
+  st.epoch = new Uint8Array(TILES);
+  st.pave = new Uint8Array(TILES);
+  layDecor(st, { seed: st.seed ^ 0x6a09e667 }, () => true, true);
+  layPavement(st, () => true);
+}
+
+function layDecor(st, r, free, fromEntrance) {
+  const avoid = t => ringOf(nearestCell(t)) <= 1 || !free(t);
+  const ropes = [];
+  if (fromEntrance) {
+    const first = ropeWalk(st, r, ENTRANCE_TILE, 70 + randomInt(r, 60), avoid);
+    layRope(st, first, false);
+    ropes.push(first);
+    st.rope[first[first.length - 1]] |= ROPE_CUT;
+  }
+  const others = 3 + randomInt(r, 3);
+  for (let i = 0; i < others; i++) {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const start = cellTile(randomInt(r, CELLS * CELLS));
+      if (st.layout[start] !== FLOOR || st.rope[start] !== 0 || avoid(start)) continue;
+      const path = ropeWalk(st, r, start, 40 + randomInt(r, 60), avoid);
+      if (path.length < 15) continue;
+      layRope(st, path, false);
+      ropes.push(path);
+      if (random(r) < 0.6) st.rope[path[path.length - 1]] |= ROPE_CUT;
+      if (random(r) < 0.3) st.rope[path[0]] |= ROPE_CUT;
+      break;
+    }
+  }
+  if (random(r) < 0.25) {
+    const loop = findLoop(st, r);
+    if (loop && loop.every(free)) {
+      layRope(st, loop, true);
+    }
+  }
+  for (const path of ropes) {
+    for (let i = 1; i + 1 < path.length; i++) {
+      const inDir = directionTo(path[i - 1], path[i]), outDir = directionTo(path[i], path[i + 1]);
+      if (inDir === outDir || random(r) < 0.4) continue;
+      const wall = neighbour(path[i], inDir);
+      if (wall >= 0 && st.layout[wall] === WALL && free(wall) && !isBorder(wall)) st.mark[wall] = MARK_ARROW | ((inDir + 2) & 3) << 2 | outDir << 4;
+    }
+  }
+  for (let c = 0; c < CELLS * CELLS; c++) {
+    const t = cellTile(c);
+    if (st.layout[t] !== FLOOR || !free(t)) continue;
+    let open = -1, count = 0;
+    for (let d = 0; d < 4; d++) if (st.layout[neighbour(t, d)] === FLOOR) { open = d; count++; }
+    if (count !== 1 || ringOf(c) <= 1 || decorHash(st, t, 4) >= 0.2) continue;
+    const wall = neighbour(t, (open + 2) & 3);
+    if (wall >= 0 && st.mark[wall] === 0 && free(wall) && !isBorder(wall)) st.mark[wall] = MARK_CROSS | open << 2;
+  }
+}
+
+function renewDecor(st, r, visible) {
+  for (let t = 0; t < TILES; t++) {
+    if (visible[t]) continue;
+    st.epoch[t] = (st.epoch[t] + 1) & 255;
+    st.mark[t] = 0;
+    let kept = 0;
+    for (let d = 0; d < 4; d++) {
+      const n = neighbour(t, d);
+      if ((st.rope[t] & (1 << d)) && visible[n]) kept |= 1 << d;
+    }
+    st.rope[t] = kept ? kept | ROPE_CUT : 0;
+  }
+  layDecor(st, r, t => !visible[t], false);
+  layPavement(st, t => !visible[t]);
+}
+
+function layPavement(st, free) {
+  const L = st.layout, paved = new Uint8Array(TILES);
+  const roomFloor = new Map();
+  for (let t = 0; t < TILES; t++) {
+    if (L[t] !== FLOOR) continue;
+    let id = st.room[t];
+    if (!id && (tileX(t) & 1) && (tileY(t) & 1))
+      for (let d = 0; d < 4 && !id; d++) { const n = neighbour(t, d); if (n >= 0) id = st.room[n]; }
+    if (id) {
+      if (!roomFloor.has(id)) roomFloor.set(id, decorHash(st, t, 9) < 0.7);
+      if (roomFloor.get(id)) paved[t] = 1;
+    }
+    const bx = tileX(t) >> 2, by = tileY(t) >> 2, block = tileAt(bx * 4, by * 4);
+    if (tileHash(st.seed, block, 11 + 16 * st.epoch[t]) < 0.1) paved[t] = 1;
+  }
+  for (const [along, across] of [[1, 0], [0, 1]]) {
+    for (let a = 1; a < SIZE - 1; a++) {
+      let start = -1;
+      for (let b = 1; b <= SIZE - 1; b++) {
+        const x = along ? b : a, y = along ? a : b, t = tileAt(x, y);
+        const corridor = b < SIZE - 1 && L[t] === FLOOR && L[tileAt(x - across, y - along)] === WALL && L[tileAt(x + across, y + along)] === WALL;
+        if (corridor && start < 0) start = b;
+        if (!corridor && start >= 0) {
+          const first = along ? tileAt(start, a) : tileAt(a, start);
+          if (b - start >= 5 && decorHash(st, first, 10) < 0.55)
+            for (let k = start; k < b; k++) paved[along ? tileAt(k, a) : tileAt(a, k)] = 1;
+          start = -1;
+        }
+      }
+    }
+  }
+  for (let t = 0; t < TILES; t++) if (free(t)) st.pave[t] = L[t] === FLOOR ? paved[t] : 0;
+}
+
+const isBorder = t => tileX(t) === 0 || tileY(t) === 0 || tileX(t) === SIZE - 1 || tileY(t) === SIZE - 1;
+function directionTo(a, b) {
+  for (let d = 0; d < 4; d++) if (neighbour(a, d) === b) return d;
+  return -1;
+}
+
+function cutDecor(st) {
+  for (let t = 0; t < TILES; t++) {
+    if (st.mark[t] !== 0 && st.layout[t] === FLOOR) st.mark[t] = 0;
+    if ((st.rope[t] & ROPE_LINKS) === 0 || st.layout[t] === FLOOR) continue;
+    for (let d = 0; d < 4; d++) {
+      if (!(st.rope[t] & (1 << d))) continue;
+      const n = neighbour(t, d);
+      st.rope[n] = (st.rope[n] & ~(1 << ((d + 2) & 3))) | ROPE_CUT;
+    }
+    st.rope[t] = 0;
+  }
+}
+
+function freezeRopeEnds(st, p, frozen) {
+  for (let t = 0; t < TILES; t++) {
+    if ((st.rope[t] & ROPE_LINKS) === 0 || !isVisible(st, p, t)) continue;
+    for (let d = 0; d < 4; d++) if (st.rope[t] & (1 << d)) frozen[neighbour(t, d)] = 1;
+  }
+  return frozen;
+}
+</script>
+<script>
+'use strict';
+
+const SEALED = 1, TRAP = 2, SHIFTING = 3, HATCHED = 4, LEFT = 5;
+const POLICY_RANDOM = 0, POLICY_FAR = 1, POLICY_CROSSING = 2;
+
+const GAME_PARAMS = {
+  linger: 25, tick: 4, slowTick: 2, looseAfter: 500, reach: 4, unknownCost: 3, detour: 6,
+  eggExtra: 8, eggRings: 3, newest: 0.6, loopsOutside: 0.08, rooms: [4, 7], roomRings: 2, layoutTries: 5, phase1Shrink: 2.1,
+  trapRegion: 35, trapFresh: 10, trapRooms: [1, 2], bigRoomNear: 16, roomMoveRate: 0.06, regionRooms: 2, ringRooms: [2, 3], hatchRooms: [1, 2],
+  bands: [0, 0, 1, 2, 3, 4, 5, 5], gates: 1, loopsRings: 0.05, ringStartSteps: 120, ringLayoutTries: 64, pocket: true, pocketRing: 6, pocketExtra: 0, spiralStep: Math.PI / 3, waypointAngle: Math.PI / 2, backSlack: Math.PI / 6, eggLockSteps: 150, lockWithPocket: true, lockNear: 12, lockAngle: 3 * Math.PI / 4,
+  calm: 8, shiftRate: 0.1, knitsPerStep: 2, trapKnitsPerStep: 2, trapMaxSteps: 250, trapNoticeSteps: 15, gateSlack: 8, policy: POLICY_FAR, minAngle: Math.PI / 2, settleAfter: 250, settleEvery: 50,
+};
+
+function newGame(seed, p, eggsBefore = 0) {
+  const rng = { seed: seed | 0 };
+  let first = null, misfit = Infinity;
+  for (let i = 0; i < p.layoutTries && misfit > 0; i++) {
+    const made = makeFirstLayout(rng, p), m = layoutMisfit(made, p);
+    if (m < misfit) { first = made; misfit = m; }
+  }
+  const st = {
+    layout: first.layout, memory: newMemory(), lastLit: newLastLit(), turn: 0, steps: 0, clock: 0, pos: ENTRANCE_TILE,
+    phase: SEALED, rng, walk: null, recent: [ENTRANCE_TILE], trapPending: false, changeClock: NEVER,
+    phaseBefore: SEALED, caveTiles: first.caveTiles, seed: seed | 0, rope: null, mark: null, epoch: null, pave: null, room: first.room, roomPast: new Uint8Array(TILES), bigRoomDue: false, settleClocks: [], pocket: new Uint8Array(TILES), pocketClock: 0, eggsBefore, eggs: eggsBefore, playMs: 0,
+    log: { misfit, regionSize: first.regionSize, proofAt: -1, trapAt: -1, trapWaits: 0, trapRegion: 0, trapProofAt: -1,
+      ringsAt: -1, ringsExtra: 0, eggAt: -1, gateMoves: 0, gateFails: 0, knits: 0, crossings: 0, discovered: 0, loose: 0,
+      trapBigRoom: -1, trapBigRoomAt: -1, roomMoves: 0 },
+  };
+  markRoomPast(st.room, st.roomPast);
+  makeDecor(st);
+  updateSight(st, p);
+  return st;
+}
+
+const frozenMask = new Uint8Array(TILES);
+
+function afterStep(st, p) {
+  const bandBefore = st.phase === SHIFTING ? bandOf(p, nearestCell(st.recent[st.recent.length - 1])) : 0;
+  st.clock += st.phase === SEALED && !st.trapPending ? p.slowTick : p.tick;
+  updateSight(st, p);
+  st.recent.push(st.pos);
+  if (st.recent.length > p.linger) st.recent.shift();
+  if (st.pos === DOOR_TILE) {
+    if (st.phase !== HATCHED) st.log.discovered = discoveredCount(st);
+    st.eggs = st.eggsBefore + (st.phase === HATCHED ? 1 : 0);
+    st.phaseBefore = st.phase;
+    st.phase = LEFT;
+    st.walk = null;
+    return;
+  }
+  if (st.phase === SEALED) {
+    if (!st.trapPending && proved(st, p, EGG_TILE, st.steps)) { st.trapPending = true; st.log.proofAt = st.steps; }
+    if (st.trapPending) tryTrap(st, p);
+  } else if (st.phase === TRAP) {
+    const inPhase = st.steps - st.log.trapAt;
+    if (st.log.trapProofAt < 0 && proved(st, p, DOOR_TILE, inPhase)) st.log.trapProofAt = st.steps;
+    if (st.log.trapProofAt >= 0) {
+      if (st.steps - st.log.trapProofAt >= p.trapNoticeSteps) { startRings(st, p); return; }
+    }
+    else if (inPhase >= p.trapMaxSteps) { st.log.trapTimeout = 1; startRings(st, p); }
+    if (st.phase === TRAP) { trapShift(st, p); afterChange(st, p); }
+  } else if (st.phase === SHIFTING) {
+    if (st.pos === EGG_TILE) { hatch(st, p); return; }
+    shiftTurn(st, p, bandBefore);
+    afterChange(st, p);
+  }
+}
+
+function baseFrozen(st, p, L = st.layout, room = st.room) {
+  freezeRopeEnds(st, p, visibleMask(st, p, frozenMask));
+  for (let k = 0; k < CON_COUNT; k++) if (!usable(L, k)) frozenMask[CON_TILE[k]] = 1;
+  for (let t = 0; t < TILES; t++) if (room[t]) frozenMask[t] = 1;
+  return frozenMask;
+}
+function returnInside(st) {
+  st.phase = st.phaseBefore;
+}
+
+function afterChange(st, p) {
+  cutDecor(st);
+  const settled = settledBands(st, p);
+  const free = t => !isVisible(st, p, t) && !(settled > 0 && tileBand(p, t) < settled) && !(st.phase === SHIFTING && st.pocket[t]);
+  for (let t = 0; t < TILES; t++) if (free(t)) st.epoch[t] = (st.epoch[t] + 1) & 255;
+  layPavement(st, free);
+}
+const discoveredCount = st => st.lastLit.reduce((n, at) => n + (at > NEVER ? 1 : 0), 0);
+
+function proved(st, p, to, stepsInPhase) {
+  if (provedBlocked(st, p, to)) return true;
+  if (stepsInPhase < p.looseAfter || !provedBlockedLoosely(st, p, to)) return false;
+  st.log.loose++;
+  return true;
+}
+
+function tryTrap(st, p) {
+  const L = st.layout.slice(), room = st.room.slice(), past = st.roomPast.slice();
+  const still = freezeRopeEnds(st, p, visibleMask(st, p, new Uint8Array(TILES)));
+  dissolveRooms(L, room, new Set(), still);
+  growCave(L, st.caveTiles, still);
+  const uf = frozenSets(L, baseFrozen(st, p, L, room));
+  const sets = [nearestCell(st.pos), EGG_CELL, ENTRANCE_CELL].map(c => ufFind(uf, c));
+  st.log.trapBigRoom = -1;
+  const door = bigRoomAtTrap(st, p, L, room, past, still, uf, sets);
+  addNewRooms(st.rng, L, room, past, still, between(st.rng, p.trapRooms), p, cells => cells.every(c => !sets.includes(ufFind(uf, c))));
+  baseFrozen(st, p, L, room);
+  if (door >= 0) frozenMask[CON_TILE[door]] = 1;
+  const made = makeTrapLayout(st.rng, L, frozenMask, nearestCell(st.pos), p);
+  if (!made) { st.log.trapWaits++; return; }
+  st.layout = made.layout;
+  st.room = room;
+  st.roomPast = past;
+  st.bigRoomDue = st.log.trapBigRoom < 0;
+  cutDecor(st);
+  renewDecor(st, st.rng, still);
+  st.phase = TRAP;
+  st.trapPending = false;
+  st.log.trapAt = st.steps;
+  st.changeClock = st.clock;
+  st.log.trapRegion = made.regionSize;
+}
+
+const litFloor = new Uint8Array(TILES), litDist = new Int32Array(TILES);
+function bigRoomAtTrap(st, p, L, room, past, still, uf, [player, egg, entrance]) {
+  for (let t = 0; t < TILES; t++) litFloor[t] = still[t] && L[t] === FLOOR ? FLOOR : WALL;
+  distancesFrom(litFloor, st.pos, litDist);
+  const offWay = offWayOf(st);
+  const big = bestBigRoom(st.rng, L, room, still, p, cells => {
+    if (pastCells(past, cells) > BIG_PAST_MAX) return null;
+    const inBlock = new Set(cells);
+    let best = null;
+    const consider = (dist, door, t) => {
+      if (dist > p.bigRoomNear) return;
+      const score = dist + offWay(t) + pastCost(past, cells);
+      if (!best || score < best.score) best = { score, door, dist };
+    };
+    for (const c of cells) {
+      const s = ufFind(uf, c);
+      if (s === egg || s === entrance) return null;
+      if (s === player && litDist[cellTile(c)] >= 0) consider(litDist[cellTile(c)], -1, cellTile(c));
+      for (let d = 0; d < 4; d++) {
+        const k = CELL_CON[c * 4 + d];
+        if (k < 0 || frozenMask[CON_TILE[k]] || !usable(L, k)) continue;
+        const n = CON_A[k] === c ? CON_B[k] : CON_A[k];
+        if (!inBlock.has(n) && ufFind(uf, n) === player && litDist[cellTile(n)] >= 0) consider(litDist[cellTile(n)] + 2, k, CON_TILE[k]);
+      }
+    }
+    return best;
+  });
+  if (!big || !addRoom(st.rng, L, room, past, big.x0, big.y0, big.w, big.h, true)) return -1;
+  if (big.rated.door >= 0) L[CON_TILE[big.rated.door]] = FLOOR;
+  st.log.trapBigRoom = big.rated.dist;
+  st.log.trapBigRoomAt = 0;
+  return big.rated.door;
+}
+function offWayOf(st) {
+  const target = st.walk ? st.walk.target : -1;
+  return t => target < 0 ? 0 : Math.max(0, manhattan(t, target) - manhattan(st.pos, target));
+}
+
+function bigTrapRoom(st, p, inRegion) {
+  const still = freezeRopeEnds(st, p, visibleMask(st, p, roomStill));
+  const rooms = roomCellsOf(st.room), stay = new Map(rooms), taken = new Uint8Array(CELL_COUNT);
+  for (const [id, cells] of rooms) if (cells.every(inRegion) && !st.room.some((v, t) => v === id && still[t])) stay.delete(id);
+  for (const cells of stay.values()) takeCells(taken, cells);
+  const offWay = offWayOf(st);
+  const big = bestBigRoom(st.rng, st.layout, st.room, still, p, cells => {
+    if (!cells.every(inRegion) || pastCells(st.roomPast, cells) > BIG_PAST_MAX) return null;
+    let near = cells[0];
+    for (const c of cells) if (regionDist[cellTile(c)] < regionDist[cellTile(near)]) near = c;
+    const dist = regionDist[cellTile(near)];
+    return dist > p.bigRoomNear ? null : { score: dist + offWay(cellTile(near)) + pastCost(st.roomPast, cells), dist };
+  }, taken);
+  if (!big) return;
+  const around = new Uint8Array(CELL_COUNT);
+  takeCells(around, big.cells);
+  for (const [id, cells] of rooms) if (!stay.has(id) && cells.some(c => around[c])) knitRoomAway(st.rng, st.layout, st.room, id, p);
+  if (!addRoom(st.rng, st.layout, st.room, st.roomPast, big.x0, big.y0, big.w, big.h, true)) return;
+  st.bigRoomDue = false;
+  st.log.trapBigRoom = big.rated.dist;
+  st.log.trapBigRoomAt = st.steps - st.log.trapAt;
+}
+const PAST_COST = 3, BIG_PAST_MAX = 2;
+const pastCells = (past, cells) => cells.filter(c => past[cellTile(c)]).length;
+const pastCost = (past, cells) => PAST_COST * pastCells(past, cells);
+function addNewRooms(r, L, room, past, still, count, p, ok) {
+  const before = past.slice();
+  const made = addRandomRooms(r, L, room, past, still, count, p, cells => ok(cells) && cells.every(c => !before[cellTile(c)]));
+  return made + addRandomRooms(r, L, room, past, still, count - made, p, ok);
+}
+const between = (r, [low, high]) => low + randomInt(r, high - low + 1);
+
+function shiftFrozen(st, p) {
+  baseFrozen(st, p);
+  for (let t = 0; t < TILES; t++) if (manhattan(t, st.pos) < p.calm) frozenMask[t] = 1;
+  const settled = settledBands(st, p);
+  if (settled > 0)
+    for (let k = 0; k < CON_COUNT; k++) if (Math.min(bandOf(p, CON_A[k]), bandOf(p, CON_B[k])) < settled) frozenMask[CON_TILE[k]] = 1;
+  for (let t = 0; t < TILES; t++) if (st.pocket[t]) frozenMask[t] = 1;
+  return frozenMask;
+}
+
+const wayDist = new Int32Array(TILES);
+function wayTurning(L, from, dir) {
+  const d = distancesFrom(L, EGG_TILE, wayDist), dist = d[from];
+  let back = 0;
+  if (dist < 0 || dir === 0) return { dist, back };
+  for (let t = from; t !== EGG_TILE; ) {
+    let next = -1;
+    for (let k = 0; k < 4 && next < 0; k++) { const n = neighbour(t, k); if (n >= 0 && d[n] >= 0 && d[n] < d[t]) next = n; }
+    if (next < 0) break;
+    if (ringOf(nearestCell(next)) >= 2) {
+      const a = angleOf(next) - angleOf(t), turn = dir * Math.atan2(Math.sin(a), Math.cos(a));
+      if (turn < 0) back -= turn;
+    }
+    t = next;
+  }
+  return { dist, back };
+}
+
+function markPocket(st, cells) {
+  st.pocket.fill(0);
+  st.pocketClock = st.clock;
+  if (!cells) return;
+  for (let c = 0; c < CELL_COUNT; c++) {
+    if (!cells[c]) continue;
+    const x = tileX(cellTile(c)), y = tileY(cellTile(c));
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) st.pocket[tileAt(x + dx, y + dy)] = 1;
+  }
+}
+
+function settledBands(st, p) {
+  if (st.phase !== SHIFTING) return 0;
+  const n = st.steps - st.log.ringsAt;
+  return p.settleAfter > 0 && n >= p.settleAfter ? 1 + Math.floor((n - p.settleAfter) / p.settleEvery) : 0;
+}
+function placeOk(st, p, k) {
+  const t = CON_TILE[k];
+  if (frozenMask[t]) return false;
+  for (const at of st.recent) if (manhattan(t, at) < p.calm) return false;
+  return p.policy !== POLICY_FAR || angleBetween(angleOf(t), angleOf(st.pos)) >= p.minAngle;
+}
+
+function startRings(st, p) {
+  const still = freezeRopeEnds(st, p, visibleMask(st, p, new Uint8Array(TILES)));
+  dissolveRooms(st.layout, st.room, new Set(), still);
+  growCave(st.layout, st.caveTiles, still);
+  baseFrozen(st, p);
+  let made = null, best = null;
+  const waypoints = [];
+  for (let c = 0; c < CELL_COUNT; c++)
+    if (p.pocket && ringOf(c) >= p.pocketRing && st.layout[cellTile(c)] === FLOOR && !frozenMask[cellTile(c)] &&
+      angleBetween(angleOf(cellTile(c)), angleOf(st.pos)) >= p.waypointAngle) waypoints.push(c);
+  for (let i = 0; i < p.ringLayoutTries; i++) {
+    const waypoint = waypoints.length ? waypoints[randomInt(st.rng, waypoints.length)] : -1;
+    const candidate = makeRingLayout(st.rng, st.layout, frozenMask, st.pos, p, k => placeOk(st, p, k), waypoint);
+    const way = wayTurning(candidate.layout, st.pos, candidate.pocket ? candidate.pocket.turn : 0);
+    const better = !best || (way.dist >= 0) !== (best.dist >= 0) ? way.dist >= 0 :
+      Math.abs(way.back - best.back) > p.backSlack ? way.back < best.back : way.dist > best.dist;
+    if (!best || better) { made = candidate; best = way; }
+    if (best.dist >= p.ringStartSteps && best.back <= p.backSlack) break;
+  }
+  st.log.startBack = Math.round(best.back * 180 / Math.PI);
+  st.layout = made.layout;
+  st.phase = SHIFTING;
+  st.bigRoomDue = false;
+  st.changeClock = st.clock;
+  st.log.ringsAt = st.steps;
+  st.log.ringsExtra = made.extra;
+  st.log.pocket = made.pocket ? 1 : 0;
+  markPocket(st, made.pocket);
+  st.log.ringsReached = made.reached;
+  ringRooms(st, p, still);
+  st.log.startDist = eggDistance(st);
+  afterChange(st, p);
+}
+
+function shiftTurn(st, p, bandBefore) {
+  st.changeClock = st.clock;
+  if (random(st.rng) < p.roomMoveRate) moveRingRoom(st, p);
+  shiftFrozen(st, p);
+  if (!st.settleClocks) st.settleClocks = [];
+  while (st.settleClocks.length < settledBands(st, p)) st.settleClocks.push(st.clock);
+  if (!reachable(st.layout, st.pos, EGG_TILE)) repairWay(st, p);
+  if ((p.lockWithPocket || !st.log.pocket) && st.steps - st.log.ringsAt < p.eggLockSteps) lockChamber(st, p);
+  if (p.policy === POLICY_CROSSING) {
+    const band = bandOf(p, nearestCell(st.pos));
+    if (band > bandBefore) {
+      st.log.crossings++;
+      for (const k of gatesOn(st, p, bandBefore)) moveGate(st, p, k);
+    }
+  }
+  if (random(st.rng) < p.shiftRate) {
+    const movable = gatesOn(st, p, -1);
+    if (movable.length > 0) moveGate(st, p, movable[randomInt(st.rng, movable.length)]);
+  }
+  const before = eggDistance(st);
+  times(st, p.knitsPerStep, () => knit(st, p, k => !isGateConnector(p, k) && !touchesEntrance(k),
+    () => eggDistance(st) === before && before >= 0));
+}
+
+const lockDist = new Int32Array(TILES);
+function lockChamber(st, p) {
+  const L = st.layout;
+  distancesFrom(L, st.pos, lockDist);
+  const seen = t => isVisible(st, p, t);
+  for (let g = 0; g < CON_COUNT; g++) {
+    if (!isOpen(L, g) || !isGateConnector(p, g) || tileBand(p, CON_TILE[g]) !== 0 || seen(CON_TILE[g])) continue;
+    if (lockDist[CON_TILE[g]] < 0 || lockDist[CON_TILE[g]] > p.lockNear) continue;
+    const far = [];
+    for (let k = 0; k < CON_COUNT; k++)
+      if (!isOpen(L, k) && isGateConnector(p, k) && tileBand(p, CON_TILE[k]) === 0 && usable(L, k) && !seen(CON_TILE[k]) && !st.pocket[CON_TILE[k]] &&
+        angleBetween(angleOf(CON_TILE[k]), angleOf(st.pos)) >= p.lockAngle) far.push(k);
+    L[CON_TILE[g]] = WALL;
+    let moved = false;
+    for (const k of shuffle(st.rng, far)) {
+      L[CON_TILE[k]] = FLOOR;
+      if (reachable(L, st.pos, EGG_TILE)) { moved = true; break; }
+      L[CON_TILE[k]] = WALL;
+    }
+    if (moved) st.log.locks = (st.log.locks || 0) + 1;
+    else L[CON_TILE[g]] = FLOOR;
+  }
+}
+
+const regionDist = new Int32Array(TILES);
+function trapShift(st, p) {
+  distancesFrom(st.layout, st.pos, regionDist);
+  const inRegion = c => regionDist[cellTile(c)] >= 0;
+  if (st.bigRoomDue) bigTrapRoom(st, p, inRegion);
+  if (random(st.rng) < p.roomMoveRate) moveRoom(st, p, inRegion);
+  shiftFrozen(st, p);
+  times(st, p.trapKnitsPerStep, () => knit(st, p, k => inRegion(CON_A[k]) && inRegion(CON_B[k]), () => true));
+}
+
+const roomStill = new Uint8Array(TILES);
+function roomStillMask(st, p) {
+  freezeRopeEnds(st, p, visibleMask(st, p, roomStill));
+  const settled = settledBands(st, p);
+  for (let t = 0; t < TILES; t++)
+    if (!roomStill[t] && (st.recent.some(at => manhattan(t, at) < p.calm) || (settled > 0 && tileBand(p, t) < settled) || st.pocket[t])) roomStill[t] = 1;
+  return roomStill;
+}
+function moveRoom(st, p, inRegion) {
+  roomStillMask(st, p);
+  const rooms = [...roomCellsOf(st.room)].filter(([, cells]) => cells.every(inRegion));
+  const movable = rooms.filter(([id]) => !st.room.some((v, t) => v === id && roomStill[t]));
+  const old = new Uint8Array(CELL_COUNT);
+  if (movable.length > 0) {
+    const [id, cells] = movable[randomInt(st.rng, movable.length)];
+    knitRoomAway(st.rng, st.layout, st.room, id, p);
+    for (const c of cells) old[c] = 1;
+  } else if (rooms.length >= p.regionRooms) return;
+  st.log.roomMoves += addNewRooms(st.rng, st.layout, st.room, st.roomPast, roomStill, 1, p,
+    cells => cells.every(c => inRegion(c) && !old[c]));
+}
+
+function moveRingRoom(st, p) {
+  const before = eggDistance(st);
+  if (before < 0) return;
+  roomStillMask(st, p);
+  const movable = [...roomCellsOf(st.room)].filter(([id]) => !st.room.some((v, t) => v === id && roomStill[t]));
+  shuffle(st.rng, movable);
+  for (const [id, cells] of movable) {
+    const L = st.layout.slice(), room = st.room.slice(), past = st.roomPast.slice();
+    knitRoomAway(st.rng, st.layout, st.room, id, p);
+    const old = new Set(cells);
+    const made = addNewRooms(st.rng, st.layout, st.room, st.roomPast, roomStill, 1, p, cs => cs.every(c => !old.has(c)));
+    const d = made ? eggDistance(st) : -1;
+    if (d >= before && d <= before + p.gateSlack) { st.log.roomMoves++; return; }
+    st.layout.set(L); st.room.set(room); st.roomPast.set(past);
+  }
+}
+
+function ringRooms(st, p, still) {
+  const before = eggDistance(st), count = between(st.rng, p.ringRooms);
+  let made = 0;
+  for (let i = 0; i < 3 * count && made < count; i++) {
+    const L = st.layout.slice(), room = st.room.slice(), past = st.roomPast.slice();
+    if (addNewRooms(st.rng, st.layout, st.room, st.roomPast, still, 1, p, () => true) && eggDistance(st) >= before) { made++; continue; }
+    st.layout.set(L); st.room.set(room); st.roomPast.set(past);
+  }
+}
+
+function times(st, n, fn) {
+  for (let i = 0; i < Math.floor(n); i++) fn();
+  if (random(st.rng) < n - Math.floor(n)) fn();
+}
+const eggDist = new Int32Array(TILES);
+const eggDistance = st => distancesFrom(st.layout, st.pos, eggDist)[EGG_TILE];
+
+const repairFromPlayer = new Int32Array(TILES), repairFromEgg = new Int32Array(TILES);
+function repairWay(st, p) {
+  const L = st.layout;
+  distancesFrom(L, st.pos, repairFromPlayer);
+  distancesFrom(L, EGG_TILE, repairFromEgg);
+  const joins = [], grows = [];
+  for (let k = 0; k < CON_COUNT; k++) {
+    if (isOpen(L, k) || touchesEntrance(k) || !usable(L, k) || isVisible(st, p, CON_TILE[k])) continue;
+    const a = cellTile(CON_A[k]), b = cellTile(CON_B[k]);
+    const playerSide = repairFromPlayer[a] >= 0 ? b : repairFromPlayer[b] >= 0 ? a : -1;
+    if (playerSide < 0 || repairFromPlayer[playerSide] >= 0) continue;
+    (repairFromEgg[playerSide] >= 0 ? joins : grows).push(k);
+  }
+  const pick = list => {
+    const good = list.filter(k => placeOk(st, p, k));
+    const from = good.length ? good : list;
+    return from.length ? from[randomInt(st.rng, from.length)] : -1;
+  };
+  const k = joins.length ? pick(joins) : pick(grows);
+  if (k >= 0) { L[CON_TILE[k]] = FLOOR; st.log.repairs = (st.log.repairs || 0) + 1; }
+}
+
+function gatesOn(st, p, b) {
+  const list = [];
+  for (let k = 0; k < CON_COUNT; k++) {
+    if (!isOpen(st.layout, k) || !isGateConnector(p, k) || frozenMask[CON_TILE[k]]) continue;
+    if (b < 0 || Math.min(bandOf(p, CON_A[k]), bandOf(p, CON_B[k])) === b) list.push(k);
+  }
+  return list;
+}
+
+function moveGate(st, p, g) {
+  const L = st.layout, b = Math.min(bandOf(p, CON_A[g]), bandOf(p, CON_B[g])), before = eggDistance(st);
+  const candidates = [];
+  for (let k = 0; k < CON_COUNT; k++)
+    if (!isOpen(L, k) && isGateConnector(p, k) && !touchesEntrance(k) &&
+      Math.min(bandOf(p, CON_A[k]), bandOf(p, CON_B[k])) === b && placeOk(st, p, k)) candidates.push(k);
+  shuffle(st.rng, candidates);
+  L[CON_TILE[g]] = WALL;
+  for (let i = 0; i < Math.min(6, candidates.length); i++) {
+    L[CON_TILE[candidates[i]]] = FLOOR;
+    const d = eggDistance(st);
+    if (d >= 0 && (before < 0 || (d >= before && d <= before + p.gateSlack))) { st.log.gateMoves++; return; }
+    L[CON_TILE[candidates[i]]] = WALL;
+  }
+  L[CON_TILE[g]] = FLOOR;
+  st.log.gateFails++;
+}
+
+const knitA = new Int32Array(TILES), knitB = new Int32Array(TILES);
+function knit(st, p, inside, keeps) {
+  const L = st.layout;
+  const open = [];
+  for (let k = 0; k < CON_COUNT; k++) if (isOpen(L, k) && inside(k) && !frozenMask[CON_TILE[k]]) open.push(k);
+  if (open.length === 0) return;
+  const e = open[randomInt(st.rng, open.length)];
+  L[CON_TILE[e]] = WALL;
+  distancesFrom(L, cellTile(CON_A[e]), knitA);
+  const cut = knitA[cellTile(CON_B[e])] < 0;
+  if (cut) distancesFrom(L, cellTile(CON_B[e]), knitB);
+  const candidates = [];
+  for (let k = 0; k < CON_COUNT; k++) {
+    if (isOpen(L, k) || k === e || !inside(k) || !placeOk(st, p, k)) continue;
+    if (cut) {
+      const a = cellTile(CON_A[k]), b = cellTile(CON_B[k]);
+      if (!(knitA[a] >= 0 && knitB[b] >= 0 || knitA[b] >= 0 && knitB[a] >= 0)) continue;
+    }
+    candidates.push(k);
+  }
+  shuffle(st.rng, candidates);
+  for (let i = 0; i < Math.min(6, candidates.length); i++) {
+    L[CON_TILE[candidates[i]]] = FLOOR;
+    if (keeps()) { st.log.knits++; return; }
+    L[CON_TILE[candidates[i]]] = WALL;
+  }
+  L[CON_TILE[e]] = FLOOR;
+}
+
+function hatch(st, p) {
+  st.log.discovered = discoveredCount(st);
+  hatchRooms(st, p);
+  baseFrozen(st, p);
+  const L = st.layout.slice();
+  for (let k = 0; k < CON_COUNT; k++) if (!frozenMask[CON_TILE[k]]) L[CON_TILE[k]] = WALL;
+  const uf = frozenSets(L, frozenMask);
+  const free = [];
+  for (let k = 0; k < CON_COUNT; k++) if (!frozenMask[CON_TILE[k]]) free.push(k);
+  kruskal(st.rng, L, uf, free, () => true);
+  addLoops(st.rng, L, uf, free, p.loopsOutside);
+  for (const k of shuffle(st.rng, free.slice())) {
+    if (reachable(L, st.pos, DOOR_TILE)) break;
+    if (!isOpen(L, k)) L[CON_TILE[k]] = FLOOR;
+  }
+  for (const k of shuffle(st.rng, [...Array(CON_COUNT).keys()])) {
+    if (reachable(L, st.pos, DOOR_TILE)) break;
+    if (!isOpen(L, k) && usable(L, k) && !st.room[CON_TILE[k]]) L[CON_TILE[k]] = FLOOR;
+  }
+  st.layout = L;
+  afterChange(st, p);
+  st.memory = L.slice();
+  st.phase = HATCHED;
+  st.log.eggAt = st.steps;
+  updateSight(st, p);
+}
+
+function hatchRooms(st, p) {
+  const still = freezeRopeEnds(st, p, visibleMask(st, p, new Uint8Array(TILES)));
+  dissolveRooms(st.layout, st.room, new Set(), still);
+  const from = cellTile(ENTRANCE_CELL);
+  const big = bestBigRoom(st.rng, st.layout, st.room, still, p,
+    cells => ({ score: pastCost(st.roomPast, cells) - Math.min(...cells.map(c => manhattan(cellTile(c), from))) }));
+  if (big) addRoom(st.rng, st.layout, st.room, st.roomPast, big.x0, big.y0, big.w, big.h, true);
+  addNewRooms(st.rng, st.layout, st.room, st.roomPast, still, between(st.rng, p.hatchRooms), p, () => true);
+}
+
+function copyState(st) {
+  return {
+    ...st, layout: st.layout.slice(), memory: st.memory.slice(), lastLit: st.lastLit.slice(), rng: { ...st.rng },
+    rope: st.rope.slice(), mark: st.mark.slice(), room: st.room.slice(), roomPast: st.roomPast.slice(), settleClocks: (st.settleClocks || []).slice(), pocket: st.pocket.slice(), caveTiles: st.caveTiles, epoch: st.epoch.slice(), pave: st.pave.slice(),
+    walk: null, recent: st.recent.slice(), log: { ...st.log },
+  };
+}
+</script>
+<script>
+'use strict';
+
+const SAVE_KEY = 'labyrinth:save', OWNER_KEY = 'labyrinth:owner';
+const SAVE_FORMAT = 9;
+let saveWarned = false;
+const TAB_ID = Math.floor(Math.random() * 2147483647);
+const SAVED_ARRAYS = [['layout', Uint8Array], ['memory', Uint8Array], ['lastLit', Int32Array], ['rope', Uint8Array], ['mark', Uint8Array], ['room', Uint8Array], ['epoch', Uint8Array], ['pave', Uint8Array], ['caveTiles', Uint8Array], ['roomPast', Uint8Array], ['pocket', Uint8Array]];
+
+function readJson(key) {
+  let text = null;
+  try { text = localStorage.getItem(key); } catch (error) { return null; }
+  if (text === null) return null;
+  try { return JSON.parse(text); } catch (error) { return undefined; }
+}
+
+function claimGame() {
+  try { localStorage.setItem(OWNER_KEY, JSON.stringify({ tab: TAB_ID, at: Date.now() })); } catch (error) {   }
+}
+function ownsGame() {
+  const owner = readJson(OWNER_KEY);
+  return !owner || owner.tab === TAB_ID;
+}
+function onLostOwnership(callback) {
+  window.addEventListener('storage', e => {
+    if (e.key !== OWNER_KEY || e.newValue === null) return;
+    try { if (JSON.parse(e.newValue).tab !== TAB_ID) callback(); } catch (error) {   }
+  });
+}
+
+function saveGame(st) {
+  if (!ownsGame()) return false;
+  const state = { ...st, walk: null };
+  for (const [name] of SAVED_ARRAYS) state[name] = Array.from(st[name]);
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify({ format: SAVE_FORMAT, state }));
+    return true;
+  } catch (error) {
+    if (!saveWarned) Engine.log.warn('The game cannot be saved here: ' + Engine.log.describe(error));
+    saveWarned = true;
+    return false;
+  }
+}
+
+function loadGame() {
+  const saved = readJson(SAVE_KEY);
+  if (saved === null) return null;
+  if (saved === undefined) return { error: 'The saved game cannot be read.' };
+  if (!saved || saved.format !== SAVE_FORMAT || !saved.state) return { error: 'The saved game is from another version.' };
+  const state = saved.state;
+  for (const [name, Kind] of SAVED_ARRAYS) {
+    if (!Array.isArray(state[name]) || state[name].length !== TILES) return { error: 'The saved game is damaged.' };
+    state[name] = Kind.from(state[name]);
+  }
+  const numbers = ['turn', 'steps', 'clock', 'pos', 'phase', 'changeClock', 'seed', 'eggs', 'playMs'];
+  if (numbers.some(n => typeof state[n] !== 'number') || !state.rng || !Array.isArray(state.recent) || !state.log)
+    return { error: 'The saved game is damaged.' };
+  if (state.pos < 0 || state.pos >= TILES || state.phase < SEALED || state.phase > LEFT) return { error: 'The saved game is damaged.' };
+  if (typeof state.eggsBefore !== 'number') state.eggsBefore = 0;
+  state.walk = null;
+  return { state };
+}
+</script>
+<script>
+'use strict';
+
+const TILE_PIXELS = 96;
+const SHEET = 8, SHEET_PIXELS = 1024;
+const COLORS = {
+  floor: '#5b4836', floorDark: '#4c3b2c', floorLight: '#695440',
+  wall: '#8d7c67', wallDark: '#6f604f', wallLight: '#a8957c', wallEdge: '#3a2d22',
+  rope: '#c39a5c', ropeDark: '#8a6838', scratch: '#efe3c6',
+  egg: '#f3ead6', eggShade: '#d6c7a6', eggSpot: '#b49a6e',
+};
+
+function wrapped(fn, x, y) {
+  for (const ox of [-1, 0, 1]) for (const oy of [-1, 0, 1]) fn(x + ox, y + oy);
+}
+
+function paintWallSheet(c) {
+  const r = { seed: 4242 };
+  c.fillStyle = COLORS.wall;
+  c.fillRect(0, 0, 1, 1);
+  for (let i = 0; i < 260; i++) {
+    const x = random(r), y = random(r), size = (0.2 + random(r) * 0.5) / SHEET;
+    const light = random(r) < 0.5;
+    c.fillStyle = light ? COLORS.wallLight : COLORS.wallDark;
+    c.globalAlpha = 0.12 + random(r) * 0.18;
+    const sides = 5 + Math.floor(random(r) * 3), turn = random(r) * 6, wobble = [];
+    for (let k = 0; k < sides; k++) wobble.push(0.65 + random(r) * 0.35);
+    wrapped((px, py) => {
+      c.beginPath();
+      for (let k = 0; k < sides; k++) {
+        const a = turn + k / sides * Math.PI * 2;
+        const qx = px + Math.cos(a) * size * wobble[k], qy = py + Math.sin(a) * size * wobble[k];
+        if (k === 0) c.moveTo(qx, qy); else c.lineTo(qx, qy);
+      }
+      c.closePath();
+      c.fill();
+    }, x, y);
+  }
+  c.strokeStyle = COLORS.wallDark;
+  c.lineWidth = 0.18 / SHEET / 8;
+  for (let i = 0; i < 70; i++) {
+    const points = [[random(r), random(r)]];
+    for (let k = 0; k < 3; k++) {
+      const [lx, ly] = points[points.length - 1];
+      points.push([lx + (random(r) - 0.5) * 0.4 / SHEET, ly + (random(r) - 0.5) * 0.4 / SHEET]);
+    }
+    c.globalAlpha = 0.25 + random(r) * 0.25;
+    wrapped((ox, oy) => {
+      c.beginPath();
+      points.forEach(([px, py], k) => (k === 0 ? c.moveTo(px + ox, py + oy) : c.lineTo(px + ox, py + oy)));
+      c.stroke();
+    }, 0, 0);
+  }
+  c.globalAlpha = 1;
+}
+
+function paintFloorSheet(c) {
+  const r = { seed: 1313 };
+  c.fillStyle = COLORS.floor;
+  c.fillRect(0, 0, 1, 1);
+  for (let i = 0; i < 2600; i++) {
+    const x = random(r), y = random(r), s = (0.02 + random(r) * 0.05) / SHEET;
+    c.fillStyle = random(r) < 0.5 ? COLORS.floorDark : COLORS.floorLight;
+    c.globalAlpha = 0.3 + random(r) * 0.4;
+    const h = s * (0.6 + random(r) * 0.8);
+    wrapped((px, py) => c.fillRect(px, py, s, h), x, y);
+  }
+  for (let i = 0; i < 90; i++) {
+    const x = random(r), y = random(r), s = (0.3 + random(r) * 0.6) / SHEET;
+    c.fillStyle = random(r) < 0.5 ? COLORS.floorDark : COLORS.floorLight;
+    c.globalAlpha = 0.12;
+    const turn = random(r) * 3;
+    wrapped((px, py) => { c.beginPath(); c.ellipse(px, py, s, s * 0.7, turn, 0, Math.PI * 2); c.fill(); }, x, y);
+  }
+  c.globalAlpha = 1;
+}
+
+function paintFloor(c, variant) {
+  const r = { seed: 1000 + variant };
+  c.fillStyle = COLORS.floor;
+  c.fillRect(0, 0, 1, 1);
+  for (let i = 0; i < 26; i++) {
+    c.fillStyle = random(r) < 0.5 ? COLORS.floorDark : COLORS.floorLight;
+    c.globalAlpha = 0.35 + random(r) * 0.4;
+    const s = 0.02 + random(r) * 0.05;
+    c.fillRect(random(r), random(r), s, s * (0.6 + random(r)));
+  }
+  c.globalAlpha = 1;
+}
+
+function paintDoor(c) {
+  paintFloor(c, 0);
+  const g = c.createLinearGradient(0, 1, 0, 0);
+  g.addColorStop(0, 'rgba(200, 225, 255, 0.85)');
+  g.addColorStop(1, 'rgba(200, 225, 255, 0)');
+  c.fillStyle = g;
+  c.fillRect(0, 0, 1, 1);
+}
+
+function paintPave(c, edges) {
+  const rows = 3, rowH = 1 / rows, stoneW = 0.5, gap = 0.035;
+  const open = d => !(edges & (1 << d));
+  const reach = (x, y) => Math.min(open(0) ? y : Infinity, open(1) ? 1 - x : Infinity, open(2) ? 1 - y : Infinity, open(3) ? x : Infinity);
+  c.save();
+  c.beginPath(); c.rect(0, 0, 1, 1); c.clip();
+  for (let row = 0; row < rows; row++) {
+    const offset = (row % 2) * 0.25, y0 = row * rowH;
+    for (let k = -1; k <= 2; k++) {
+      const x0 = offset + k * stoneW, cx = x0 + stoneW / 2, cy = y0 + rowH / 2;
+      const id = row * 7 + Math.round(((x0 % 1) + 1) % 1 * 4);
+      const h = tileHash(0, id, 12), h2 = tileHash(0, id, 13), h3 = tileHash(edges, id, 14);
+      const near = reach(cx, cy);
+      let scale = 1;
+      if (near < 0.45) {
+        if (h3 > near / 0.45) continue;
+        scale = 0.55 + 0.45 * near / 0.45;
+      }
+      const w = (stoneW - gap) * scale, hgt = (rowH - gap) * scale;
+      const sx = cx - w / 2 + (scale < 1 ? (h2 - 0.5) * 0.05 : 0), sy = cy - hgt / 2;
+      const shade = Math.floor(108 + h * 26);
+      c.fillStyle = `rgb(${shade + 8}, ${shade}, ${shade - 12})`;
+      c.beginPath();
+      if (scale < 1) {
+        c.moveTo(sx + w * 0.25, sy); c.lineTo(sx + w, sy); c.lineTo(sx + w, sy + hgt); c.lineTo(sx, sy + hgt); c.lineTo(sx, sy + hgt * 0.35);
+        c.closePath();
+      } else {
+        const r = 0.02;
+        c.moveTo(sx + r, sy); c.arcTo(sx + w, sy, sx + w, sy + hgt, r); c.arcTo(sx + w, sy + hgt, sx, sy + hgt, r);
+        c.arcTo(sx, sy + hgt, sx, sy, r); c.arcTo(sx, sy, sx + w, sy, r); c.closePath();
+      }
+      c.fill();
+      c.fillStyle = 'rgba(255, 245, 225, 0.12)';
+      c.fillRect(sx + 0.01, sy + 0.008, w - 0.02, hgt * 0.22);
+      c.fillStyle = 'rgba(0, 0, 0, 0.18)';
+      c.fillRect(sx + 0.01, sy + hgt * 0.8, w - 0.02, hgt * 0.2);
+    }
+  }
+  c.restore();
+}
+
+function paintPebbles(c, variant) {
+  const r = { seed: 3000 + variant };
+  const n = 2 + Math.floor(random(r) * 3);
+  for (let i = 0; i < n; i++) {
+    const x = 0.15 + random(r) * 0.7, y = 0.15 + random(r) * 0.7, w = 0.03 + random(r) * 0.035;
+    c.fillStyle = '#2a211a';
+    c.beginPath(); c.ellipse(x + 0.01, y + 0.012, w, w * 0.75, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = random(r) < 0.5 ? '#9a8f84' : '#7d7268';
+    c.beginPath(); c.ellipse(x, y, w, w * 0.75, random(r) * 3, 0, Math.PI * 2); c.fill();
+  }
+}
+
+function paintItem(c, kind) {
+  c.lineCap = 'round';
+  if (kind === ITEM_BUCKET) {
+    c.fillStyle = '#6d7378';
+    c.beginPath(); c.moveTo(0.3, 0.4); c.lineTo(0.7, 0.4); c.lineTo(0.64, 0.78); c.lineTo(0.36, 0.78); c.closePath(); c.fill();
+    c.fillStyle = '#3d4246';
+    c.beginPath(); c.ellipse(0.5, 0.4, 0.2, 0.06, 0, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = '#4b5156'; c.lineWidth = 0.025;
+    c.beginPath(); c.arc(0.5, 0.42, 0.2, Math.PI * 1.05, Math.PI * 1.95); c.stroke();
+  } else if (kind === ITEM_SHOVEL) {
+    c.strokeStyle = '#8a5a2b'; c.lineWidth = 0.05;
+    c.beginPath(); c.moveTo(0.22, 0.22); c.lineTo(0.6, 0.6); c.stroke();
+    c.fillStyle = '#7b8288';
+    c.beginPath(); c.moveTo(0.55, 0.62); c.lineTo(0.66, 0.5); c.lineTo(0.84, 0.72); c.lineTo(0.76, 0.84); c.closePath(); c.fill();
+    c.strokeStyle = '#8a5a2b'; c.lineWidth = 0.06;
+    c.beginPath(); c.moveTo(0.16, 0.24); c.lineTo(0.24, 0.16); c.stroke();
+  } else {
+    c.strokeStyle = '#8a5a2b'; c.lineWidth = 0.05;
+    c.beginPath(); c.moveTo(0.25, 0.8); c.lineTo(0.62, 0.3); c.stroke();
+    c.strokeStyle = '#80878d'; c.lineWidth = 0.06;
+    c.beginPath(); c.moveTo(0.36, 0.14); c.quadraticCurveTo(0.68, 0.18, 0.86, 0.5); c.stroke();
+  }
+}
+
+function paintRope(c, bits) {
+  const links = bits & ROPE_LINKS;
+  const ends = [];
+  for (let d = 0; d < 4; d++) if (links & (1 << d)) ends.push([0.5 + DX[d] * 0.5, 0.5 + DY[d] * 0.5]);
+  const stroke = (width, color) => {
+    c.strokeStyle = color; c.lineWidth = width;
+    c.beginPath();
+    if (ends.length === 2) {
+      c.moveTo(ends[0][0], ends[0][1]); c.quadraticCurveTo(0.5, 0.5, ends[1][0], ends[1][1]);
+    } else for (const [x, y] of ends) { c.moveTo(0.5, 0.5); c.lineTo(x, y); }
+    c.stroke();
+  };
+  stroke(0.1, COLORS.ropeDark);
+  stroke(0.065, COLORS.rope);
+  if ((bits & ROPE_CUT) && ends.length === 1) {
+    const [x, y] = ends[0], dx = 0.5 - x, dy = 0.5 - y;
+    c.strokeStyle = COLORS.rope; c.lineWidth = 0.02;
+    for (const s of [-1, 0, 1]) {
+      c.beginPath(); c.moveTo(0.5 - dx * 0.1, 0.5 - dy * 0.1);
+      c.lineTo(0.5 + dx * 0.25 - dy * 0.12 * s, 0.5 + dy * 0.25 + dx * 0.12 * s); c.stroke();
+    }
+  }
+}
+
+function paintMark(c, mark) {
+  const kind = mark & 3, face = (mark >> 2) & 3, dir = (mark >> 4) & 3;
+  const cx = 0.5 + DX[face] * 0.22, cy = 0.5 + DY[face] * 0.22;
+  c.strokeStyle = COLORS.scratch; c.lineWidth = 0.04; c.globalAlpha = 0.85;
+  c.beginPath();
+  if (kind === MARK_CROSS) {
+    c.moveTo(cx - 0.13, cy - 0.13); c.lineTo(cx + 0.13, cy + 0.13);
+    c.moveTo(cx + 0.13, cy - 0.13); c.lineTo(cx - 0.13, cy + 0.13);
+  } else {
+    const ex = cx + DX[dir] * 0.18, ey = cy + DY[dir] * 0.18, sx = cx - DX[dir] * 0.18, sy = cy - DY[dir] * 0.18;
+    c.moveTo(sx, sy); c.lineTo(ex, ey);
+    c.moveTo(ex, ey); c.lineTo(ex - DX[dir] * 0.1 - DY[dir] * 0.09, ey - DY[dir] * 0.1 + DX[dir] * 0.09);
+    c.moveTo(ex, ey); c.lineTo(ex - DX[dir] * 0.1 + DY[dir] * 0.09, ey - DY[dir] * 0.1 - DX[dir] * 0.09);
+  }
+  c.stroke();
+  c.globalAlpha = 1;
+}
+
+function paintGlow(c, rgb, strength) {
+  const g = c.createRadialGradient(0.5, 0.5, 0, 0.5, 0.5, 0.5);
+  g.addColorStop(0, `rgba(${rgb}, ${strength})`);
+  g.addColorStop(0.45, `rgba(${rgb}, ${strength * 0.45})`);
+  g.addColorStop(1, `rgba(${rgb}, 0)`);
+  c.fillStyle = g;
+  c.fillRect(0, 0, 1, 1);
+}
+
+function paintEgg(c) {
+  const g = c.createRadialGradient(0.42, 0.4, 0.02, 0.5, 0.52, 0.3);
+  g.addColorStop(0, '#fffaf0'); g.addColorStop(1, COLORS.eggShade);
+  c.fillStyle = g;
+  c.beginPath(); c.ellipse(0.5, 0.53, 0.22, 0.29, 0, 0, Math.PI * 2); c.fill();
+  const r = { seed: 77 };
+  c.fillStyle = COLORS.eggSpot;
+  for (let i = 0; i < 9; i++) {
+    const a = random(r) * Math.PI * 2, d = random(r) * 0.17;
+    c.globalAlpha = 0.5;
+    c.beginPath(); c.arc(0.5 + Math.cos(a) * d, 0.55 + Math.sin(a) * d * 1.3, 0.015 + random(r) * 0.02, 0, Math.PI * 2); c.fill();
+  }
+  c.globalAlpha = 1;
+}
+
+const SHELL_HALVES = [
+  { x: 0.68, y: 0.56, scale: 1.05, angle: 0.16,
+    back: [-0.04, -0.11, -0.08, -0.15, -0.12, -0.13, -0.07, -0.03], front: [0.0, 0.03, -0.02, 0.06, 0.07, 0.01, -0.03, -0.01] },
+  { x: 0.34, y: 0.63, scale: 0.95, angle: -0.1,
+    back: [-0.03, -0.08, -0.14, -0.1, -0.12, -0.05, -0.09, -0.04], front: [0.0, -0.03, 0.04, 0.06, 0.0, -0.02, 0.02, 0.0] },
+];
+function paintShell(c) {
+  const rx = 0.15, ry = 0.2;
+  for (const h of SHELL_HALVES) {
+    c.save();
+    c.translate(h.x, h.y); c.rotate(h.angle); c.scale(h.scale, h.scale);
+    const n = h.back.length, xAt = k => -rx + (2 * rx * k) / (n - 1);
+    c.fillStyle = 'rgba(0, 0, 0, 0.28)';
+    c.beginPath(); c.ellipse(0.02, ry - 0.01, rx * 1.05, 0.035, 0, 0, Math.PI * 2); c.fill();
+    const inside = c.createLinearGradient(0, -0.14, 0, 0.04);
+    inside.addColorStop(0, '#f8ecd9'); inside.addColorStop(1, '#a88f6e');
+    c.beginPath();
+    for (let k = 0; k < n; k++) c.lineTo(xAt(k), h.back[k]);
+    for (let k = n - 1; k >= 0; k--) c.lineTo(xAt(k), h.front[k]);
+    c.closePath();
+    c.fillStyle = inside; c.fill();
+    c.strokeStyle = COLORS.eggShade; c.lineWidth = 0.008; c.stroke();
+    const outside = c.createRadialGradient(-0.05, 0.02, 0.01, 0, 0.05, 0.24);
+    outside.addColorStop(0, '#fffaf0'); outside.addColorStop(1, COLORS.eggShade);
+    c.beginPath();
+    for (let k = 0; k < n; k++) c.lineTo(xAt(k), h.front[k]);
+    c.ellipse(0, 0, rx, ry, 0, 0, Math.PI);
+    c.closePath();
+    c.fillStyle = outside; c.fill();
+    c.strokeStyle = COLORS.eggSpot; c.lineWidth = 0.01; c.stroke();
+    c.restore();
+  }
+}
+
+function paintPlayer(c, facing) {
+  if (facing < 0) { c.translate(1, 0); c.scale(-1, 1); }
+  c.fillStyle = '#16110d';
+  c.strokeStyle = '#16110d';
+  c.lineCap = 'round';
+  c.beginPath(); c.arc(0.45, 0.22, 0.09, 0, Math.PI * 2); c.fill();
+  c.beginPath(); c.moveTo(0.36, 0.34); c.lineTo(0.54, 0.34); c.lineTo(0.57, 0.62); c.lineTo(0.33, 0.62); c.closePath(); c.fill();
+  c.lineWidth = 0.075;
+  c.beginPath(); c.moveTo(0.4, 0.6); c.lineTo(0.37, 0.86); c.moveTo(0.5, 0.6); c.lineTo(0.54, 0.86); c.stroke();
+  c.lineWidth = 0.06;
+  c.beginPath(); c.moveTo(0.52, 0.38); c.lineTo(0.72, 0.5); c.stroke();
+  c.lineWidth = 0.02;
+  c.beginPath(); c.moveTo(0.73, 0.5); c.lineTo(0.73, 0.55); c.stroke();
+  c.fillStyle = '#ffd27a';
+  c.fillRect(0.69, 0.55, 0.08, 0.1);
+  c.strokeStyle = '#3b2a14';
+  c.strokeRect(0.69, 0.55, 0.08, 0.1);
+  c.globalAlpha = 0.35;
+  c.strokeStyle = '#ffe2a8'; c.lineWidth = 0.015;
+  c.beginPath(); c.arc(0.45, 0.22, 0.095, -1.2, 1.2); c.stroke();
+  c.beginPath(); c.moveTo(0.545, 0.36); c.lineTo(0.575, 0.62); c.stroke();
+  c.globalAlpha = 1;
+}
+</script>
+<script>
+'use strict';
+const Sound = (function () {
+  const SOUND_KEY = 'labyrinth:sound';
+  const VOLUME = { master: 0.9, steps: 2, ambience: 1, events: 1.5 };
+  let ctx = null, master = null, sfx = null, amb = null, reverbIn = null, echoIn = null;
+  let white = null, layers = null;
+  let muted = readMuted();
+  let foot = 1;
+  let mood = -1;
+  let eggNear = Infinity;
+  let doorNear = Infinity;
+  const leak = { on: false, pan: 0, freq: 1400, every: 3, until: 0 };
+  const next = { drip: 0, leak: 0, pebbles: 0, stones: 0, eerie: 0, roar: 0, howl: 0, knock: 0, chirp: 0 };
+  let rustleAt = 0, rustleRise = 2;
+
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const randInt = (a, b) => Math.floor(rand(a, b + 1));
+  const live = () => ctx !== null && ctx.state === 'running' && !muted;
+
+  function readMuted() {
+    try { return localStorage.getItem(SOUND_KEY) === 'off'; } catch (error) { return false; }
+  }
+
+  function start() {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    if (!Context) return;
+    try { ctx = new Context(); } catch (error) { ctx = null; return; }
+    master = ctx.createGain();
+    master.gain.value = muted ? 0 : VOLUME.master;
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -10; limiter.knee.value = 8; limiter.ratio.value = 6;
+    limiter.attack.value = 0.004; limiter.release.value = 0.25;
+    master.connect(limiter);
+    limiter.connect(ctx.destination);
+    sfx = ctx.createGain(); sfx.connect(master);
+    amb = ctx.createGain(); amb.gain.value = VOLUME.ambience; amb.connect(master);
+    const reverb = ctx.createConvolver();
+    reverb.buffer = impulse(3.5, 2.4);
+    const dark = ctx.createBiquadFilter();
+    dark.type = 'lowpass'; dark.frequency.value = 3000;
+    reverbIn = ctx.createGain(); reverbIn.gain.value = 0.9;
+    reverbIn.connect(reverb); reverb.connect(dark); dark.connect(master);
+    const delay = ctx.createDelay(1), feedback = ctx.createGain(), dull = ctx.createBiquadFilter();
+    delay.delayTime.value = 0.38; feedback.gain.value = 0.32;
+    dull.type = 'lowpass'; dull.frequency.value = 2200;
+    echoIn = ctx.createGain(); echoIn.gain.value = 0.35;
+    echoIn.connect(delay); delay.connect(dull); dull.connect(feedback); feedback.connect(delay);
+    dull.connect(reverbIn); dull.connect(master);
+    white = noiseBuffer(6);
+    layers = makeLayers();
+    const t = ctx.currentTime;
+    for (const key in next) next[key] = t + rand(0.5, 3);
+    setInterval(tick, 80);
+    if (mood >= 0) { const m = mood; mood = -1; setMood(m); }
+  }
+
+  function noiseBuffer(seconds) {
+    const n = Math.floor(ctx.sampleRate * seconds), buffer = ctx.createBuffer(1, n, ctx.sampleRate), d = buffer.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    return buffer;
+  }
+  function impulse(seconds, decay) {
+    const n = Math.floor(ctx.sampleRate * seconds), buffer = ctx.createBuffer(2, n, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const d = buffer.getChannelData(c);
+      for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, decay);
+    }
+    return buffer;
+  }
+
+  function voice(bus, { pan = 0, wet = 0.25, dry = 1, echo = 0 } = {}) {
+    const input = ctx.createGain(), panner = ctx.createStereoPanner();
+    panner.pan.value = Math.max(-1, Math.min(1, pan));
+    input.connect(panner);
+    const send = (gain, to) => { if (gain > 0) { const g = ctx.createGain(); g.gain.value = gain; panner.connect(g); g.connect(to); } };
+    send(dry, bus); send(wet, reverbIn); send(echo, echoIn);
+    return input;
+  }
+  function envelope(g, t, peak, attack, decay) {
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(Math.max(0.0002, peak), t + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + attack + decay);
+    return t + attack + decay;
+  }
+
+  function noise(t, o) {
+    const src = ctx.createBufferSource();
+    src.buffer = white;
+    const filter = ctx.createBiquadFilter();
+    filter.type = o.filter || 'bandpass';
+    filter.frequency.setValueAtTime(o.freq, t);
+    if (o.freqEnd) filter.frequency.exponentialRampToValueAtTime(o.freqEnd, t + (o.attack || 0.002) + o.decay);
+    filter.Q.value = o.q || 1;
+    const g = ctx.createGain();
+    src.connect(filter); filter.connect(g);
+    g.connect(voice(o.bus || sfx, o));
+    const end = envelope(g, t, o.gain, o.attack || 0.002, o.decay);
+    src.start(t, rand(0, Math.max(0, white.duration - (end - t) - 0.2)));
+    src.stop(end + 0.05);
+  }
+  function tone(t, o) {
+    const osc = ctx.createOscillator();
+    osc.type = o.type || 'sine';
+    osc.frequency.setValueAtTime(o.freq, t);
+    if (o.freqEnd) osc.frequency.exponentialRampToValueAtTime(o.freqEnd, t + (o.attack || 0.002) + o.decay);
+    if (o.detune) osc.detune.value = o.detune;
+    const g = ctx.createGain();
+    osc.connect(g);
+    g.connect(voice(o.bus || sfx, o));
+    const end = envelope(g, t, o.gain, o.attack || 0.002, o.decay);
+    osc.start(t);
+    osc.stop(end + 0.05);
+  }
+
+  function chord(freqs, wet) {
+    const g = ctx.createGain(); g.gain.value = 0;
+    g.connect(voice(amb, { wet, dry: 1 }));
+    for (const f of freqs) {
+      const osc = ctx.createOscillator(), each = ctx.createGain();
+      osc.frequency.value = f;
+      each.gain.value = 0.6 / freqs.length;
+      const swell = ctx.createOscillator(), depth = ctx.createGain();
+      swell.frequency.value = rand(0.03, 0.08); depth.gain.value = 0.4 / freqs.length;
+      swell.connect(depth); depth.connect(each.gain); swell.start();
+      osc.connect(each); each.connect(g); osc.start();
+    }
+    return g;
+  }
+  function makeLayers() {
+    return { egg: chord([523.3, 784, 1046.5], 0.7), pad: chord([392, 493.9, 587.3, 784], 0.8) };
+  }
+
+  const MOODS = {
+    [SEALED]: { drip: [9, 22], leak: 0.15, pebbles: [16, 40], stones: null, eerie: [18, 40], eerieLevel: 0, roar: null, pad: 0 },
+    [TRAP]: { drip: [9, 22], leak: 0.15, pebbles: [10, 24], stones: [14, 30], eerie: [11, 24], eerieLevel: 1, roar: [15, 30], howl: [20, 40], pad: 0 },
+    [SHIFTING]: { drip: [10, 25], leak: 0.1, pebbles: [7, 16], stones: [5, 12], eerie: [7, 16], eerieLevel: 2, roar: [9, 20], howl: [12, 25], pad: 0 },
+    [HATCHED]: { drip: [8, 18], leak: 0.2, pebbles: [25, 50], stones: null, eerie: null, eerieLevel: 0, roar: null, pad: 0.05 },
+    [LEFT]: { drip: null, leak: 0, pebbles: null, stones: null, eerie: null, eerieLevel: 0, roar: null, pad: 0 },
+  };
+  function setMood(phase) {
+    if (phase === mood) return;
+    mood = phase;
+    if (!ctx) return;
+    layers.pad.gain.setTargetAtTime(MOODS[phase].pad * VOLUME.ambience, ctx.currentTime, 2.5);
+  }
+
+  function tick() {
+    if (!live() || mood < 0) return;
+    const t = ctx.currentTime, m = MOODS[mood];
+    const due = (key, range) => {
+      if (!range) { next[key] = t + 1; return false; }
+      if (next[key] < t - 1) next[key] = t + rand(range[0], range[1]) * 0.5;
+      if (next[key] > t + 0.1) return false;
+      next[key] = t + rand(range[0], range[1]);
+      return true;
+    };
+    if (due('drip', m.drip)) drip(t + 0.05, rand(-0.9, 0.9), rand(700, 2400), Math.random() < 0.3 ? 1 : 0.45);
+    if (t > leak.until) Object.assign(leak, { on: Math.random() < m.leak, pan: rand(-0.8, 0.8), freq: rand(900, 1900), every: rand(4, 7), until: t + rand(10, 25) });
+    if (due('leak', leak.on ? [leak.every * 0.92, leak.every * 1.08] : null)) drip(t + 0.05, leak.pan, leak.freq * rand(0.97, 1.03), 0.6);
+    if (due('pebbles', m.pebbles)) pebbles(t + 0.05, rand(-0.9, 0.9), rand(0.3, 0.7));
+    if (due('stones', m.stones)) stones(t + 0.05, rand(-0.9, 0.9), rand(0.4, 0.8));
+    if (due('eerie', m.eerie)) eerie(t + 0.05, m.eerieLevel);
+    if (t >= slotFree && due('roar', m.roar)) roar(t + 0.05, rand(-0.9, 0.9), rand(0.6, 1));
+    if (t >= slotFree && due('howl', m.howl)) howl(t + 0.05, rand(0.6, 1));
+    const atDoor = Math.max(0, 1 - doorNear / 10);
+    const birdsNear = mood === LEFT ? 1 : mood === HATCHED ? Math.max(0.6, atDoor) : mood === SEALED ? atDoor : 0;
+    const leavesNear = mood === LEFT ? 1 : mood === SEALED || mood === HATCHED ? atDoor : 0;
+    if (due('chirp', birdsNear > 0 ? (mood === LEFT ? [1.5, 4] : [2, 6]) : null)) birds(t + 0.05, birdsNear);
+    if (leavesNear <= 0) { rustleAt = t; rustleRise = rand(1.5, 3); }
+    else if (t >= rustleAt - 0.1) {
+      const start = Math.max(rustleAt, t + 0.05), hold = rand(0, 1.5), fall = rand(1.5, 3);
+      rustle(start, rustleRise, hold, fall, leavesNear);
+      rustleAt = start + rustleRise + hold;
+      rustleRise = fall;
+    }
+    if (due('knock', mood === SHIFTING && eggNear <= 6 ? [0.3 + eggNear * 0.12, 0.9 + eggNear * 0.2] : null)) eggKnock(t + 0.02);
+  }
+
+  function drip(t, pan, freq, near) {
+    const gain = rand(0.15, 0.35) * near * VOLUME.ambience;
+    tone(t, { freq, freqEnd: freq * rand(1.6, 2.6), gain, decay: rand(0.04, 0.1), bus: amb, pan, wet: 0.8, dry: 0.25 + 0.5 * near, echo: 0.6 });
+    noise(t, { freq: freq * 2.5, q: 2, gain: gain * 0.3, decay: 0.015, bus: amb, pan, wet: 0.6, dry: 0.3 });
+  }
+  function pebbles(t, pan, strength) {
+    const count = randInt(3, 7), base = rand(1800, 3500);
+    let at = t, gap = rand(0.12, 0.25), gain = 0.35 * strength * VOLUME.ambience;
+    for (let i = 0; i < count; i++) {
+      noise(at, { freq: base * rand(0.8, 1.25), q: 5, gain, decay: rand(0.008, 0.02), bus: amb, pan, wet: 0.9, dry: 0.2, echo: 0.4 });
+      at += gap; gap *= rand(0.55, 0.8); gain *= rand(0.6, 0.85);
+    }
+  }
+  function stones(t, pan, strength) {
+    const count = randInt(2, 5), e = strength * VOLUME.events;
+    for (let i = 0; i < count; i++) knock(t + i * rand(0.12, 0.35) + rand(0, 0.05), pan + rand(-0.15, 0.15), e * rand(0.5, 1));
+    pebbles(t + count * 0.2 + rand(0, 0.3), pan, strength * 0.6);
+  }
+  function knock(t, pan, gain) {
+    noise(t, { filter: 'lowpass', freq: rand(500, 1100), q: rand(1, 4), gain: 0.7 * gain, decay: rand(0.03, 0.07), bus: amb, pan, wet: 0.9, dry: 0.35, echo: 0.5 });
+    noise(t, { freq: rand(1200, 2200), q: 3, gain: 0.12 * gain, decay: rand(0.01, 0.025), bus: amb, pan, wet: 0.8, dry: 0.3 });
+  }
+  function thump(t, pan, gain) {
+    noise(t, { filter: 'lowpass', freq: rand(140, 220), freqEnd: 70, q: 0.7, gain: 1.4 * gain, attack: 0.008, decay: rand(0.25, 0.4), bus: amb, pan, wet: 0.9, dry: 0.6, echo: 0.4 });
+    knock(t, pan, gain * 0.8);
+  }
+  const EERIE_STEPS = [-7, -5, -2, 1, 3, 6, 8];
+  function eerie(t, level) {
+    const pan = rand(-0.9, 0.9);
+    const freq = 880 * Math.pow(2, EERIE_STEPS[randInt(0, EERIE_STEPS.length - 1)] / 12 + (Math.random() < 0.4 ? -1 : 0));
+    ring(t, freq, pan, 0.6 + 0.2 * level);
+    let at = t, extra = level === 0 ? (Math.random() < 0.25 ? 1 : 0) : randInt(level - 1, level);
+    for (; extra > 0; extra--) {
+      at += rand(1.2, 3);
+      ring(at, freq * Math.pow(2, [1, 6, -1, -6, 11][randInt(0, level === 0 ? 1 : 4)] / 12), -pan * rand(0.4, 1), 0.5 + 0.2 * level);
+    }
+  }
+  function ring(t, freq, pan, strength) {
+    const seconds = rand(5, 8), out = voice(amb, { pan, wet: 0.95, dry: 0.2, echo: 0.35 });
+    [[1, 1, 1], [2.76, 0.12, 0.5], [5.4, 0.04, 0.3]].forEach(([multiple, level, length]) => {
+      const osc = ctx.createOscillator(), g = ctx.createGain();
+      osc.frequency.value = freq * multiple;
+      osc.connect(g); g.connect(out);
+      const end = envelope(g, t, rand(0.012, 0.02) * level * strength * VOLUME.ambience, rand(0.4, 0.9), seconds * length);
+      osc.start(t); osc.stop(end + 0.1);
+    });
+  }
+  const SLOT_PAUSE = 0.8;
+  let slotFree = 0, slotGain = null;
+  function takeSlot(until, out) {
+    const now = ctx.currentTime;
+    if (slotGain && now < slotFree) {
+      slotGain.gain.cancelScheduledValues(now);
+      slotGain.gain.setValueAtTime(slotGain.gain.value, now);
+      slotGain.gain.setTargetAtTime(0, now, 0.08);
+    }
+    slotGain = ctx.createGain();
+    slotGain.connect(out);
+    slotFree = until + SLOT_PAUSE;
+    return slotGain;
+  }
+  function roar(t, pan, strength) {
+    const seconds = rand(2.5, 4.5), e = strength * VOLUME.ambience;
+    const src = ctx.createBufferSource();
+    src.buffer = white;
+    const low = ctx.createBiquadFilter(), vowel = ctx.createBiquadFilter(), g = ctx.createGain();
+    low.type = 'lowpass'; low.frequency.value = 500;
+    vowel.type = 'bandpass'; vowel.Q.value = 2.5;
+    vowel.frequency.setValueAtTime(rand(140, 180), t);
+    vowel.frequency.linearRampToValueAtTime(rand(260, 340), t + seconds * 0.4);
+    vowel.frequency.linearRampToValueAtTime(rand(120, 160), t + seconds);
+    src.connect(low); low.connect(vowel); vowel.connect(g);
+    g.connect(takeSlot(t + seconds, voice(amb, { pan, wet: 1, dry: 0.12, echo: 0.5 })));
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(2 * e, t + seconds * 0.35);
+    g.gain.linearRampToValueAtTime(1.4 * e, t + seconds * 0.65);
+    g.gain.linearRampToValueAtTime(0.0001, t + seconds);
+    src.loop = true;
+    src.start(t, rand(0, white.duration));
+    src.stop(t + seconds + 0.1);
+  }
+  function howl(t, strength) {
+    const seconds = rand(5, 9), e = strength * VOLUME.ambience, f0 = rand(240, 340);
+    const src = ctx.createBufferSource();
+    src.buffer = white;
+    const soft = ctx.createBiquadFilter(), g = ctx.createGain(), panner = ctx.createStereoPanner();
+    soft.type = 'lowpass'; soft.frequency.value = 1400;
+    src.connect(soft);
+    for (const [ratio, level] of [[1, 1], [1.5, 0.5]]) {
+      const band = ctx.createBiquadFilter(), each = ctx.createGain();
+      band.type = 'bandpass'; band.Q.value = rand(7, 11);
+      const f = f0 * ratio;
+      band.frequency.setValueAtTime(f, t);
+      band.frequency.linearRampToValueAtTime(f * rand(1.8, 2.3), t + seconds * 0.35);
+      band.frequency.linearRampToValueAtTime(f * rand(1.3, 1.6), t + seconds * 0.55);
+      band.frequency.linearRampToValueAtTime(f * rand(1.6, 2), t + seconds * 0.7);
+      band.frequency.linearRampToValueAtTime(f * rand(1, 1.2), t + seconds);
+      each.gain.value = level;
+      soft.connect(band); band.connect(each); each.connect(g);
+    }
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(1.5 * e, t + seconds * 0.35);
+    g.gain.linearRampToValueAtTime(0.8 * e, t + seconds * 0.55);
+    g.gain.linearRampToValueAtTime(1.1 * e, t + seconds * 0.7);
+    g.gain.linearRampToValueAtTime(0.0001, t + seconds);
+    const from = rand(-0.9, 0.9);
+    panner.pan.setValueAtTime(from, t);
+    panner.pan.linearRampToValueAtTime(Math.max(-0.9, Math.min(0.9, -from * rand(0.3, 1))), t + seconds);
+    g.connect(panner);
+    panner.connect(takeSlot(t + seconds, voice(amb, { wet: 0.8, dry: 0.45, echo: 0.2 })));
+    src.loop = true;
+    src.start(t, rand(0, white.duration));
+    src.stop(t + seconds + 0.1);
+  }
+  function eggKnock(t) {
+    const near = Math.max(0, 1 - eggNear / 7), count = Math.random() < 0.35 ? 2 : 1;
+    for (let i = 0; i < count; i++)
+      noise(t + i * rand(0.09, 0.16), { freq: rand(700, 1100), q: 3, gain: 0.18 * near * VOLUME.events, decay: rand(0.015, 0.03), wet: 0.35 });
+  }
+  const LEAVES = 0.003;
+  function rustle(t, rise, hold, fall, near) {
+    const seconds = rise + hold + fall;
+    const src = ctx.createBufferSource(), band = ctx.createBiquadFilter(), soft = ctx.createBiquadFilter();
+    const g = ctx.createGain(), panner = ctx.createStereoPanner();
+    src.buffer = white; src.loop = true;
+    band.type = 'bandpass'; band.Q.value = 0.9;
+    const bright = rand(1300, 2400);
+    band.frequency.setValueAtTime(bright, t);
+    band.frequency.linearRampToValueAtTime(bright * rand(0.75, 1.3), t + seconds);
+    soft.type = 'lowpass'; soft.frequency.value = 4000;
+    const from = rand(-0.6, 0.6);
+    panner.pan.setValueAtTime(from, t);
+    panner.pan.linearRampToValueAtTime(Math.max(-0.8, Math.min(0.8, from + rand(-0.3, 0.3))), t + seconds);
+    src.connect(band); band.connect(soft); soft.connect(g); g.connect(panner);
+    panner.connect(voice(amb, { wet: 0.1, dry: 1 }));
+    const peak = rand(0.75, 1) * LEAVES * near * VOLUME.ambience, n = 128, curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const at = seconds * i / (n - 1);
+      const shape = at < rise ? Math.sin(Math.PI / 2 * at / rise) ** 2 : at < rise + hold ? 1 : Math.cos(Math.PI / 2 * (at - rise - hold) / fall) ** 2;
+      curve[i] = peak * shape;
+    }
+    g.gain.value = 0;
+    g.gain.setValueCurveAtTime(curve, t, seconds);
+    src.start(t, rand(0, white.duration));
+    src.stop(t + seconds + 0.1);
+  }
+  function birds(t, outside, kind = randInt(0, 1)) {
+    const pan = rand(-0.7, 0.7), loud = outside * VOLUME.ambience;
+    if (kind === 0) {
+      const base = rand(2600, 3800), n = randInt(2, 4), up = Math.random() < 0.5;
+      for (let i = 0; i < n; i++) {
+        const f = base * rand(0.92, 1.08);
+        tone(t + i * rand(0.1, 0.18), { freq: f, freqEnd: up ? f * 1.4 : f * 0.75, gain: rand(0.03, 0.08) * loud, decay: rand(0.05, 0.09), bus: amb, pan, wet: 0.15, dry: 0.7 });
+      }
+    } else {
+      const high = rand(2000, 2600), low = high * rand(0.72, 0.82), n = randInt(2, 3), gap = rand(0.45, 0.6);
+      for (let i = 0; i < n; i++) {
+        const at = t + i * gap, g = rand(0.035, 0.06) * loud;
+        tone(at, { freq: high, freqEnd: high * 1.04, gain: g, attack: 0.02, decay: rand(0.12, 0.16), bus: amb, pan, wet: 0.15, dry: 0.7 });
+        tone(at + 0.2, { freq: low * 1.08, freqEnd: low, gain: g * 0.85, attack: 0.02, decay: rand(0.16, 0.22), bus: amb, pan, wet: 0.15, dry: 0.7 });
+      }
+    }
+  }
+
+  function step(kind) {
+    if (!live()) return;
+    foot = -foot;
+    const t = ctx.currentTime + rand(0, 0.015);
+    const pan = foot * rand(0.06, 0.18);
+    let loud = rand(0.8, 1.05) * (Math.random() < 0.9 ? 0.5 : 1) * VOLUME.steps;
+    const bright = kind === 'stone' ? rand(1.6, 2.2) : kind === 'gravel' ? rand(1, 1.2) : rand(0.9, 1.1);
+    const sole = rand(0.05, 0.08);
+    loud *= kind === 'stone' ? 1 : kind === 'gravel' ? 1.2 : 1.4;
+    noise(t, { filter: 'lowpass', freq: rand(220, 320) * bright, q: 0.5, gain: 0.5 * loud, attack: 0.002, decay: rand(0.03, 0.045), pan, wet: 0.2 });
+    noise(t + sole, { filter: 'lowpass', freq: rand(260, 380) * bright, q: 0.5, gain: 0.28 * loud, attack: 0.004, decay: rand(0.025, 0.04), pan, wet: 0.15 });
+    if (kind === 'stone')
+      noise(t, { freq: rand(1800, 2600), q: 1.5, gain: 0.04 * loud, decay: 0.008, pan, wet: 0.3, echo: 0.1 });
+    else if (kind === 'gravel')
+      noise(t + rand(0.01, 0.025), { filter: 'lowpass', freq: rand(900, 1300), q: 0.7, gain: rand(0.05, 0.08) * loud, attack: 0.015, decay: rand(0.05, 0.08), pan, wet: 0.1 });
+  }
+
+  function flicker(seconds, strength, darkAt) {
+    if (!live()) return;
+    const t0 = ctx.currentTime + 0.02, e = VOLUME.events, end = t0 + seconds, small = strength < 0.6, tail = small ? 0.7 : 1.6;
+    const src = ctx.createBufferSource();
+    src.buffer = white;
+    const low = ctx.createBiquadFilter(), roar = ctx.createBiquadFilter(), breath = ctx.createBiquadFilter();
+    const roarLevel = ctx.createGain(), light = ctx.createGain(), flutter = ctx.createGain();
+    low.type = 'highpass'; low.frequency.value = 70;
+    roar.type = 'lowpass'; roar.frequency.value = 260; roar.Q.value = 0.4;
+    breath.type = 'lowpass'; breath.Q.value = 0.3;
+    roarLevel.gain.value = 1.6;
+    src.connect(low);
+    low.connect(roar); roar.connect(roarLevel); roarLevel.connect(light);
+    low.connect(breath); breath.connect(light);
+    light.connect(flutter);
+    flutter.connect(takeSlot(end + tail, voice(sfx, { pan: foot * 0.1, wet: 0.25 })));
+    const fullness = 0.03 + 0.33 * strength;
+    const level = flame => Math.max(0.0001, (0.18 + 0.22 * flame) * fullness * e);
+    const step = 1 / 30, fadeIn = Math.min(0.4, seconds / 4);
+    light.gain.setValueAtTime(0.0001, t0);
+    breath.frequency.setValueAtTime(600, t0);
+    flutter.gain.setValueAtTime(1, t0);
+    let lastSputter = -1, lastPop = 0, deepest = -1;
+    if (small) { deepest = 0; for (let at = 0; at < seconds; at += step) if (darkAt(at) > darkAt(deepest)) deepest = at; }
+    for (let at = 0; at < seconds; at += step) {
+      const flame = 1 - darkAt(at);
+      const presence = small ? Math.sqrt(Math.sin(Math.PI * at / seconds)) : Math.min(1, at / fadeIn);
+      const sinking = deepest >= 0 && Math.abs(at - deepest) < 0.2;
+      const breathAt = 350 + 600 * flame, roarAt = 200 + 120 * flame;
+      light.gain.setTargetAtTime(level(flame) * presence * (sinking ? 0.65 : 1), t0 + at, sinking ? 0.16 : 0.2);
+      breath.frequency.setTargetAtTime(sinking ? (breathAt + 300) / 2 : breathAt, t0 + at, 0.25);
+      roar.frequency.setTargetAtTime(sinking ? (roarAt + 160) / 2 : roarAt, t0 + at, 0.25);
+      flutter.gain.setTargetAtTime(rand(0.75, 1), t0 + at, 0.05);
+      if (flame > 0.5 && at - lastPop > rand(0.35, 0.9)) {
+        noise(t0 + at, { filter: 'lowpass', freq: rand(1500, 2500), q: 0.7, gain: rand(0.015, 0.035) * fullness * e, decay: rand(0.01, 0.02), wet: 0.2, pan: foot * 0.1 });
+        lastPop = at;
+      }
+      if (flame < 0.2 && at - lastSputter > rand(0.4, 0.7)) {
+        noise(t0 + at, { filter: 'lowpass', freq: rand(250, 380), q: 0.6, gain: rand(0.03, 0.06) * e, attack: 0.03, decay: rand(0.15, 0.25), wet: 0.2 });
+        lastSputter = at;
+      }
+    }
+    light.gain.setTargetAtTime(level(1) * (small ? 0.6 : 1.15), end - 0.1, 0.1);
+    light.gain.setTargetAtTime(0.0001, end + 0.25, tail / 4);
+    breath.frequency.setTargetAtTime(300, end + 0.2, tail / 3);
+    roar.frequency.setTargetAtTime(160, end + 0.2, tail / 3);
+    flutter.gain.setTargetAtTime(0.9, end, 0.2);
+    src.start(t0, rand(0, Math.max(0, white.duration - seconds - tail - 0.6)));
+    src.stop(end + tail + 0.4);
+  }
+  function trap() {
+    if (!live()) return;
+    const t = ctx.currentTime + 0.3, pan = rand(-0.7, 0.7), e = VOLUME.events;
+    thump(t, pan, 0.7 * e);
+    stones(t + 0.4, pan, 0.8);
+    pebbles(t + 1.4, pan + rand(-0.2, 0.2), 0.6);
+  }
+  function shiftStart() {
+    if (!live()) return;
+    const t = ctx.currentTime + 0.2, e = VOLUME.events;
+    thump(t, -0.5, 0.9 * e);
+    thump(t + 0.9, 0.6, 0.7 * e);
+    stones(t + 0.3, -0.7, 1);
+    stones(t + 1.3, 0.8, 0.9);
+    stones(t + 2.3, rand(-0.3, 0.3), 0.7);
+    pebbles(t + 2.8, rand(-0.6, 0.6), 0.7);
+  }
+  function hatch() {
+    if (!live()) return;
+    const t = ctx.currentTime + 0.02, e = VOLUME.events;
+    [0, 0.11, 0.24].forEach((d, i) => noise(t + d, { freq: rand(2500, 4200), q: 2, gain: (0.3 + 0.1 * i) * e, decay: 0.025, wet: 0.4, echo: 0.3 }));
+    for (let i = 0; i < 16; i++)
+      noise(t + 0.3 + rand(0, 0.18), { filter: 'highpass', freq: rand(1800, 5000), q: 0.8, gain: rand(0.05, 0.15) * e, decay: rand(0.004, 0.015), pan: rand(-0.3, 0.3), wet: 0.4 });
+    [523.3, 659.3, 784, 1046.5, 1318.5, 1568].forEach((f, i) =>
+      tone(t + 0.3 + i * 0.07, { freq: f, gain: 0.05 * e, attack: 0.35, decay: 3.6, wet: 0.9, dry: 0.6, echo: 0.2, pan: (i % 2 ? 1 : -1) * 0.3 }));
+  }
+  function exit(found) {
+    if (!live()) return;
+    const t = ctx.currentTime + 0.05, e = VOLUME.events;
+    if (found) {
+      tone(t, { freq: 98, gain: 0.07 * e, attack: 0.8, decay: 4, wet: 0.5 });
+      const phrase = [[0, 392, false], [0.22, 587.3, false], [0.44, 493.9, false], [0.66, 740, false], [0.88, 880, false],
+        [1.18, 554.4, true], [1.5, 587.3, false], [1.9, 784, false]];
+      phrase.forEach(([at, f, stone], i) => {
+        const pan = -0.5 + i / (phrase.length - 1);
+        if (stone) ring(t + at, f, pan, 2.4 * e);
+        const last = i === phrase.length - 1;
+        tone(t + at, { freq: f, gain: (stone ? 0.016 : 0.024) * e, attack: 0.04, decay: last ? 3.5 : 1.8, wet: last ? 0.2 : 0.7, dry: last ? 0.8 : 0.6, echo: 0.25, pan });
+      });
+      [[2.5, 987.8, 0.3], [2.95, 1174.7, -0.2], [3.55, 1568, 0.5]].forEach(([at, f, pan]) =>
+        tone(t + at, { freq: f, freqEnd: f * 1.25, gain: 0.05 * e, decay: 0.09, wet: 0.15, dry: 0.7, echo: 0.6, pan }));
+      birds(t + 4.3, 0.8, 1);
+    } else {
+      [587.3, 523.3, 440].forEach((f, i) => ring(t + i * 0.7, f, (i - 1) * 0.3, 3.5 * e));
+      knock(t + 2.6, rand(-0.3, 0.3), 0.5 * e);
+    }
+  }
+  function click() {
+    if (!live()) return;
+    noise(ctx.currentTime, { freq: 2500, q: 2, gain: 0.08, decay: 0.012, wet: 0.1 });
+  }
+
+  function update(phase, eggDistance, doorDistance) {
+    setMood(phase);
+    eggNear = eggDistance;
+    doorNear = doorDistance;
+    if (!ctx) return;
+    const glow = phase < HATCHED ? 0.04 * Math.max(0, 1 - eggDistance / 10) : 0;
+    layers.egg.gain.setTargetAtTime(glow * VOLUME.ambience, ctx.currentTime, 0.6);
+  }
+
+  function play(make) {
+    ready().then(() => make(ctx.currentTime + 0.05));
+  }
+  function ready() {
+    unlock();
+    if (!ctx || muted) return new Promise(() => {});
+    return ctx.state === 'running' ? Promise.resolve() : ctx.resume();
+  }
+
+  function unlock() {
+    if (!ctx) start();
+    if (ctx && ctx.state === 'suspended' && !muted && !document.hidden) ctx.resume();
+  }
+  window.addEventListener('pointerdown', unlock, true);
+  window.addEventListener('keydown', unlock, true);
+  document.addEventListener('visibilitychange', () => {
+    if (!ctx) return;
+    if (document.hidden) ctx.suspend();
+    else if (!muted) ctx.resume();
+  });
+
+  function setMuted(off) {
+    muted = off;
+    try { localStorage.setItem(SOUND_KEY, off ? 'off' : 'on'); } catch (error) {   }
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    master.gain.cancelScheduledValues(t);
+    master.gain.setTargetAtTime(off ? 0 : VOLUME.master, t, 0.05);
+    if (off) setTimeout(() => { if (muted) ctx.suspend(); }, 300);
+    else ctx.resume();
+  }
+
+  return {
+    step, flicker, trap, shiftStart, hatch, exit, click, update,
+    ready,
+    test: {
+      drip: () => play(t => drip(t, rand(-0.9, 0.9), rand(700, 2400), Math.random() < 0.3 ? 1 : 0.45)),
+      leak: () => play(t => { for (let i = 0; i < 5; i++) drip(t + i * leak.every, leak.pan, leak.freq * rand(0.97, 1.03), 0.6); }),
+      pebbles: () => play(t => pebbles(t, rand(-0.9, 0.9), rand(0.3, 0.7))),
+      stones: () => play(t => stones(t, rand(-0.9, 0.9), rand(0.4, 0.8))),
+      thump: () => play(t => thump(t, rand(-0.7, 0.7), 0.7 * VOLUME.events)),
+      eerie: level => play(t => eerie(t, level)),
+      roar: () => play(t => roar(t, rand(-0.9, 0.9), rand(0.6, 1))),
+      howl: () => play(t => howl(t, rand(0.6, 1))),
+      birds: kind => play(t => birds(t, 1, kind)),
+      eggKnock: () => play(t => { const before = eggNear; eggNear = 1; eggKnock(t); eggNear = before; }),
+    },
+    volume: VOLUME,
+    get muted() { return muted; },
+    toggle: () => setMuted(!muted),
+    get state() { return ctx ? ctx.state : null; },
+    tap() { if (!ctx) return null; const an = ctx.createAnalyser(); an.fftSize = 2048; master.connect(an); return an; },
+  };
+})();
+</script>
+<script>
+'use strict';
+(function () {
+  const R = Engine.render, I = Engine.input, G = Engine.gui;
+  const p = GAME_PARAMS;
+  const STEPS_PER_SECOND = 6, FLASH_SECONDS = 2.8, BAR = 44;
+  const SCREEN_PLAY = 0, SCREEN_LOAD_FAILED = 1, SCREEN_ELSEWHERE = 2;
+  const MENU_NONE = 0, MENU_OPEN = 1, MENU_CONFIRM_NEW = 2;
+  const TEXT = '#efe6d6', TEXT_DIM = '#a8998a', PANEL = '#1e1915', BUTTON = 14;
+
+  const v = {
+    st: null, screen: SCREEN_PLAY, loadError: '', cam: { x: 0, y: 0, size: 0, follow: true }, step: null, facing: 1,
+    press: null, panning: false, menu: MENU_NONE, flash: 0, sinceSave: 0,
+    flicker: null,
+    speed: 1,
+  };
+
+  function init() {
+    R.font = '"Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+    R.camera = { zoomAt, panBy };
+    onLostOwnership(() => { v.screen = SCREEN_ELSEWHERE; v.st && (v.st.walk = null); Engine.wake(); });
+    const loaded = loadGame();
+    if (loaded && loaded.state) { v.st = loaded.state; claimGame(); }
+    else if (loaded && loaded.error) { v.screen = SCREEN_LOAD_FAILED; v.loadError = loaded.error; }
+    else startNewGame();
+    const saveNow = () => { if (v.st && v.screen === SCREEN_PLAY) saveGame(v.st); };
+    document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
+    window.addEventListener('pagehide', saveNow);
+  }
+
+  function startNewGame() {
+    v.st = newGame((Date.now() ^ Math.floor(Math.random() * 2147483647)) | 0, p, v.st ? v.st.eggs : 0);
+    claimGame();
+    saveGame(v.st);
+    resetView();
+  }
+  function resetView() {
+    v.screen = SCREEN_PLAY;
+    v.cam.size = 0;
+    v.cam.follow = true;
+    v.step = null;
+    v.press = null;
+    v.menu = MENU_NONE;
+    v.flash = 0;
+    v.flicker = null;
+  }
+
+  const defaultSize = () => Math.max(32, Math.min(80, Math.min(R.W, R.H - BAR) / 9));
+  const minSize = () => Math.min(R.W, R.H - BAR) / (SIZE + 1);
+  const MAX_SIZE = 140;
+  function clampCamera() {
+    v.cam.size = Math.max(minSize(), Math.min(MAX_SIZE, v.cam.size));
+    v.cam.x = Math.max(0, Math.min(SIZE, v.cam.x));
+    v.cam.y = Math.max(0, Math.min(SIZE, v.cam.y));
+  }
+  const screenX = wx => R.W / 2 + (wx - v.cam.x) * v.cam.size;
+  const screenY = wy => (R.H + BAR) / 2 + (wy - v.cam.y) * v.cam.size;
+  const worldX = x => v.cam.x + (x - R.W / 2) / v.cam.size;
+  const worldY = y => v.cam.y + (y - (R.H + BAR) / 2) / v.cam.size;
+  function zoomAt(x, y, factor) {
+    if (!v.cam.size) return;
+    const wx = worldX(x), wy = worldY(y);
+    v.cam.size *= factor;
+    clampCamera();
+    v.cam.x = wx - (x - R.W / 2) / v.cam.size;
+    v.cam.y = wy - (y - (R.H + BAR) / 2) / v.cam.size;
+    clampCamera();
+    Engine.wake();
+  }
+  function panBy(dx, dy) {
+    if (!v.cam.size) return;
+    v.cam.x -= dx / v.cam.size;
+    v.cam.y -= dy / v.cam.size;
+    v.cam.follow = false;
+    clampCamera();
+    Engine.wake();
+  }
+  function playerPlace() {
+    const st = v.st;
+    if (!v.step) return [tileX(st.pos) + 0.5, tileY(st.pos) + 0.5];
+    const t = stepProgress(v.step);
+    return [tileX(v.step.from) + 0.5 + (tileX(v.step.to) - tileX(v.step.from)) * t,
+      tileY(v.step.from) + 0.5 + (tileY(v.step.to) - tileY(v.step.from)) * t];
+  }
+
+  function stepProgress(step) {
+    const u = Math.min(1, step.t);
+    return u * u * (3 - 2 * u);
+  }
+
+  function update(dt) {
+    const st = v.st;
+    if (st.phase !== LEFT) st.playMs += dt * 1000;
+    v.sinceSave += dt;
+    if (v.sinceSave > 10) { v.sinceSave = 0; saveGame(st); }
+    let remaining = 0;
+    const fromRest = !v.step;
+    if (v.step) {
+      v.step.t += dt * STEPS_PER_SECOND * v.speed;
+      if (v.step.t >= 1) { remaining = v.step.t - 1; v.step = null; }
+    }
+    while (!v.step && st.walk && st.phase !== LEFT) {
+      const from = st.pos, phaseBefore = st.phase;
+      if (walkStep(st, p) === MOVED) {
+        afterStep(st, p);
+        v.step = { from, to: st.pos, t: remaining };
+        if (tileX(st.pos) !== tileX(from)) v.facing = tileX(st.pos) > tileX(from) ? 1 : -1;
+        Sound.step(floorKind(st, st.pos));
+        if (phaseBefore !== HATCHED && st.phase === HATCHED) { v.flash = 1; Sound.hatch(); }
+        if (phaseBefore !== LEFT && st.phase === LEFT) Sound.exit(st.phaseBefore === HATCHED);
+        if (phaseBefore === SEALED && st.phase === TRAP) { startFlicker(1.8, 0.4); Sound.trap(); }
+        if (phaseBefore === TRAP && st.phase === SHIFTING) { startFlicker(3.2, 0.92); Sound.shiftStart(); }
+        if (st.phase === SHIFTING) {
+          const newCycle = () => {
+            st.nextFlickerStep = st.steps + 70 + Math.floor(Math.random() * 21);
+            st.nextTinyFlickerStep = st.steps + 20 + Math.floor(Math.random() * 11);
+          };
+          if (st.nextFlickerStep === undefined) newCycle();
+          else if (st.steps >= st.nextFlickerStep) { startFlicker(1.8, 0.4); newCycle(); }
+          else if (st.nextTinyFlickerStep !== undefined && st.steps >= st.nextTinyFlickerStep) {
+            v.flicker = { t: 0, dur: 0.35, strength: 0.25, single: true };
+            st.nextTinyFlickerStep = undefined;
+          }
+        }
+        saveGame(st);
+        v.sinceSave = 0;
+        if (v.step.t >= 1) { remaining = v.step.t - 1; v.step = null; }
+      }
+    }
+    if (v.cam.follow) moveCamera(fromRest && v.step ? 0 : dt);
+    if (v.flash > 0) v.flash = Math.max(0, v.flash - dt / FLASH_SECONDS);
+    if (v.flicker && (v.flicker.t += dt) >= v.flicker.dur) v.flicker = null;
+  }
+  const CAMERA_CATCH_UP = 6.3;
+  function cameraTarget() {
+    const t = v.step ? v.step.to : v.st.pos;
+    return [tileX(t) + 0.5, tileY(t) + 0.5];
+  }
+  function moveCamera(dt) {
+    const [tx, ty] = cameraTarget();
+    const dx = tx - v.cam.x, dy = ty - v.cam.y, dist = Math.hypot(dx, dy);
+    if (dist < 1e-6) return;
+    const move = Math.min(dist, (STEPS_PER_SECOND * v.speed + CAMERA_CATCH_UP * Math.max(0, dist - 1)) * dt);
+    v.cam.x += dx / dist * move;
+    v.cam.y += dy / dist * move;
+    clampCamera();
+  }
+  function startFlicker(dur, strength) {
+    v.flicker = { t: 0, dur, strength };
+    Sound.flicker(dur, strength, t => flickerDark({ t, dur, strength }));
+  }
+  const floorKind = (st, t) => st.pave[t] || t === DOOR_TILE ? 'stone' : hasPebbles(st, t) ? 'gravel' : 'dirt';
+
+  const QUICK_TAP_MS = 350, QUICK_TAP_SLOPS = 3;
+  function handleMapInput(blocked) {
+    if (I.cancelled) v.press = null;
+    if (I.pressed && !blocked && G.hot === null) {
+      v.press = { sx: I.pressSX, sy: I.pressSY, slop: I.slop, x: I.pressX, y: I.pressY, at: performance.now(),
+        panX: 0, panY: 0, follow: v.cam.follow, wx: worldX(I.pressX), wy: worldY(I.pressY) };
+      v.panning = false;
+    }
+    if (!v.press || !(I.down || I.released)) return;
+    const moved = Math.hypot(I.sx - v.press.sx, I.sy - v.press.sy);
+    if (!v.panning && moved > v.press.slop) v.panning = true;
+    if (v.panning) {
+      const x0 = v.cam.x, y0 = v.cam.y;
+      panBy(I.x - v.press.x, I.y - v.press.y);
+      v.press.panX += v.cam.x - x0; v.press.panY += v.cam.y - y0;
+      v.press.x = I.x; v.press.y = I.y;
+    }
+    if (I.released) {
+      const quick = performance.now() - v.press.at < QUICK_TAP_MS && moved < v.press.slop * QUICK_TAP_SLOPS;
+      if (!v.panning || quick) {
+        if (v.panning) { v.cam.x -= v.press.panX; v.cam.y -= v.press.panY; clampCamera(); v.cam.follow = v.press.follow; }
+        tapWorld(v.press.wx, v.press.wy);
+      }
+      v.press = null;
+    }
+  }
+  const tapAt = (x, y) => tapWorld(worldX(x), worldY(y));
+  function tapWorld(wx, wy) {
+    const st = v.st, tx = Math.floor(wx), ty = Math.floor(wy);
+    if (st.phase === LEFT || tx < 0 || ty < 0 || tx >= SIZE || ty >= SIZE) return;
+    startWalk(st, tileAt(tx, ty));
+    v.cam.follow = true;
+  }
+
+  let rimFor = null, rim = null;
+  function rimMask(st) {
+    let inside = 0;
+    for (let c = 0; c < CELLS * CELLS; c++) if (st.layout[cellTile(c)] === FLOOR) inside++;
+    const key = st.seed + '/' + inside;
+    if (rimFor === key && rim) return rim;
+    const canBeFloor = new Uint8Array(TILES);
+    for (let t = 0; t < TILES; t++) {
+      const k = TILE_CON[t];
+      canBeFloor[t] = st.layout[t] === FLOOR || st.room[t] || (k >= 0 && usable(st.layout, k)) ? 1 : 0;
+    }
+    rim = new Uint8Array(TILES);
+    for (let t = 0; t < TILES; t++) {
+      if (canBeFloor[t]) { rim[t] = 1; continue; }
+      const x = tileX(t), y = tileY(t);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx, ny = y + dy;
+        if (nx >= 0 && ny >= 0 && nx < SIZE && ny < SIZE && canBeFloor[tileAt(nx, ny)]) rim[t] = 1;
+      }
+    }
+    rimFor = key;
+    return rim;
+  }
+  const sheetPart = (tx, ty) => [(tx % SHEET) / SHEET, (ty % SHEET) / SHEET, 1 / SHEET, 1 / SHEET];
+  function drawMap(time) {
+    const st = v.st, s = v.cam.size;
+    const x0 = Math.max(0, Math.floor(worldX(0))), x1 = Math.min(SIZE - 1, Math.floor(worldX(R.W)));
+    const y0 = Math.max(0, Math.floor(worldY(0))), y1 = Math.min(SIZE - 1, Math.floor(worldY(R.H)));
+    const seen = t => isVisible(st, p, t);
+    const shown = rimMask(st);
+    const w = s + 0.5;
+    for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
+      const t = tileAt(tx, ty);
+      if (!seen(t) || !shown[t]) continue;
+      const sx = screenX(tx), sy = screenY(ty);
+      if (t === DOOR_TILE) {
+        R.image('door', TILE_PIXELS, sx, sy, w, w, paintDoor);
+      } else if (st.layout[t] === FLOOR) {
+        R.image('floor-sheet', SHEET_PIXELS, sx, sy, w, w, paintFloorSheet, { uv: sheetPart(tx, ty) });
+        if (st.pave[t]) {
+          let paved = 0;
+          for (let d = 0; d < 4; d++) {
+            const n = neighbour(t, d);
+            if (n < 0 || st.layout[n] === WALL || !seen(n) || (st.pave[n] && n !== DOOR_TILE)) paved |= 1 << d;
+          }
+          R.image('pave' + paved, TILE_PIXELS, sx, sy, w, w, c => paintPave(c, paved));
+        }
+        if (hasPebbles(st, t)) {
+          const pv = Math.floor(tileHash(st.seed, t, 6) * 6);
+          R.image('pebbles' + pv, TILE_PIXELS, sx, sy, s, s, c => paintPebbles(c, pv));
+        }
+        const item = itemAt(st, t);
+        if (item !== ITEM_NONE) R.image('item' + item, TILE_PIXELS, sx, sy, s, s, c => paintItem(c, item), { angle: (tileHash(st.seed, t, 7) - 0.5) * 2.4 });
+        if (st.rope[t] & ROPE_LINKS) R.image('rope' + st.rope[t], TILE_PIXELS, sx, sy, s, s, c => paintRope(c, st.rope[t]));
+      } else {
+        let edges = 0;
+        for (let d = 0; d < 4; d++) {
+          const n = neighbour(t, d);
+          if (n >= 0 && st.layout[n] === FLOOR && seen(n)) edges |= 1 << d;
+        }
+        R.image('wall-sheet', SHEET_PIXELS, sx, sy, w, w, paintWallSheet, { uv: sheetPart(tx, ty) });
+        for (let d = 0; d < 4; d++) {
+          if (!(edges & (1 << d))) continue;
+          const rim = 0.12 * s, line = Math.max(1, 0.035 * s);
+          const [rx, ry, rw, rh] = d === 0 ? [sx, sy, s, rim] : d === 1 ? [sx + s - rim, sy, rim, s] : d === 2 ? [sx, sy + s - rim, s, rim] : [sx, sy, rim, s];
+          R.rect(rx, ry, rw, rh, COLORS.wallLight, { alpha: 0.75 });
+          const [lx, ly, lw, lh] = d === 0 ? [sx, sy, s, line] : d === 1 ? [sx + s - line, sy, line, s] : d === 2 ? [sx, sy + s - line, s, line] : [sx, sy, line, s];
+          R.rect(lx, ly, lw, lh, COLORS.wallEdge);
+        }
+        const mark = st.mark[t];
+        if (mark && seen(neighbour(t, (mark >> 2) & 3))) R.image('mark' + mark, TILE_PIXELS, sx, sy, s, s, c => paintMark(c, mark));
+      }
+      const age = (st.clock - st.lastLit[t]) / lingerTicks(p);
+      if (age > 0) R.rect(sx, sy, w, w, '#000000', { alpha: isHatched(st) ? 0.25 : Math.min(0.8, 0.25 + 0.5 * age) });
+    }
+    const ex = screenX(tileX(EGG_TILE) + 0.5), ey = screenY(tileY(EGG_TILE) + 0.5);
+    const [px, py] = playerPlace();
+    const lit = !isHatched(st);
+    if (lit) R.image('glow-egg', 128, ex - 2.5 * s, ey - 2.5 * s, 5 * s, 5 * s, c => paintGlow(c, '255, 236, 190', 0.32));
+    if (!isHatched(st)) {
+      const near = Math.abs(tileX(st.pos) - tileX(EGG_TILE)) + Math.abs(tileY(st.pos) - tileY(EGG_TILE)) <= 6;
+      const wobble = near && st.phase === SHIFTING ? Math.sin(time * 9) * 0.07 : 0;
+      R.image('egg', 128, ex - 0.5 * s, ey - 0.55 * s, s, s, paintEgg, { angle: wobble, pivot: [ex, ey + 0.3 * s] });
+    } else {
+      R.image('shell', 128, ex - 0.5 * s, ey - 0.5 * s, s, s, paintShell);
+    }
+    if (st.phase < HATCHED) R.image('glow-lantern', 128, screenX(px) - 3.5 * s, screenY(py) - 3.5 * s, 7 * s, 7 * s, c => paintGlow(c, '255, 196, 110', 0.3));
+    if (st.phase !== LEFT) {
+      R.image(v.facing > 0 ? 'player-r' : 'player-l', 128, screenX(px) - 0.5 * s, screenY(py) - 0.55 * s, s, s, c => paintPlayer(c, v.facing));
+    }
+  }
+
+  function flickerDark(f) {
+    const t = f.t, envelope = Math.sin(Math.PI * t / f.dur);
+    if (f.single) return f.strength * envelope;
+    const jitter = 0.5 + 0.5 * Math.sin(t * 31) * Math.sin(t * 17 + 2);
+    const nearlyOut = f.strength > 0.6 && Math.sin(t * 5.3) > 0.55 ? 1 : 0;
+    return Math.min(0.95, f.strength * envelope * Math.max(jitter, nearlyOut));
+  }
+
+  function button(id, label, x, y, w, h, enabled = true) {
+    const clicked = G.button(id, label, x, y, w, h, { size: BUTTON, enabled });
+    if (clicked) Sound.click();
+    return clicked;
+  }
+  const formatTime = ms => { const sec = Math.floor(ms / 1000); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };
+
+  function drawBar() {
+    G.region('bar', 0, 0, R.W, BAR);
+    R.rect(0, 0, R.W, BAR, '#000000c0');
+    if (button('menu', 'Menu', R.W - 86, 6, 78, BAR - 12)) v.menu = v.menu === MENU_NONE ? MENU_OPEN : MENU_NONE;
+  }
+
+  function panel(id, w, h, onOutside) {
+    const back = G.item(id + '-back', 0, 0, R.W, R.H);
+    R.rect(0, 0, R.W, R.H, '#000000', { alpha: 0.55 });
+    if (back.clicked && onOutside) onOutside();
+    const x = (R.W - w) / 2, y = (R.H - h) / 2;
+    G.region(id, x, y, w, h);
+    R.box(x, y, w, h, { fill: PANEL, stroke: '#5a4a3a', lineWidth: 2, radius: 12 });
+    return [x, y];
+  }
+
+  function drawMenu() {
+    const w = Math.min(R.W - 32, 300);
+    if (v.menu === MENU_OPEN) {
+      const [x, y] = panel('menu-panel', w, 196, () => { v.menu = MENU_NONE; });
+      R.text('Menu', x + w / 2, y + 26, { size: 17, color: TEXT, align: 'center', valign: 'middle', weight: 'bold' });
+      if (button('menu-restart', 'Restart', x + 16, y + 52, w - 32, 40)) v.menu = MENU_CONFIRM_NEW;
+      if (button('menu-sound', Sound.muted ? 'Sound: off' : 'Sound: on', x + 16, y + 100, w - 32, 36)) Sound.toggle();
+      if (button('menu-continue', 'Continue', x + 16, y + 148, w - 32, 36)) v.menu = MENU_NONE;
+    } else if (v.menu === MENU_CONFIRM_NEW) {
+      const [x, y] = panel('confirm-panel', w, 150, () => { v.menu = MENU_NONE; });
+      R.text('Restart with a new cave? This game will be lost.', x + w / 2, y + 40, { size: 15, color: TEXT, align: 'center', valign: 'middle', maxWidth: w - 32 });
+      const bw = (w - 44) / 2;
+      if (button('confirm-restart', 'Restart', x + 16, y + 92, bw, 40)) startNewGame();
+      if (button('confirm-cancel', 'Cancel', x + 28 + bw, y + 92, bw, 40)) v.menu = MENU_NONE;
+    }
+  }
+
+  function drawResults() {
+    const st = v.st, w = Math.min(R.W - 32, 320);
+    const goOn = () => { returnInside(st); v.cam.follow = true; saveGame(st); };
+    const [x, y] = panel('results', w, 232, goOn);
+    const rows = [['Eggs found', String(st.eggs)], ['Steps taken', String(st.steps)], ['Time elapsed', formatTime(st.playMs)]];
+    rows.forEach(([label, value], i) => {
+      const ry = y + 30 + i * 30;
+      R.text(label, x + 24, ry, { size: 15, color: TEXT_DIM, valign: 'middle' });
+      R.text(value, x + w - 24, ry, { size: 15, color: TEXT, align: 'right', valign: 'middle' });
+    });
+    if (button('results-continue', 'Continue', x + 16, y + 126, w - 32, 42)) goOn();
+    if (button('results-restart', 'Restart', x + 16, y + 178, w - 32, 42)) startNewGame();
+  }
+
+  const ZOOM_HINT = navigator.maxTouchPoints > 0 ? 'pinch to zoom' : 'scroll or pinch to zoom';
+  function drawHint() {
+    if (v.st.steps > 4 || v.st.phase !== SEALED) return;
+    R.text('Tap to walk · drag to look around · ' + ZOOM_HINT, R.W / 2, R.H - 24,
+      { size: 13, color: TEXT_DIM, align: 'center', valign: 'middle', maxWidth: R.W - 24 });
+  }
+
+  function drawLoadFailed() {
+    const w = Math.min(R.W - 32, 320);
+    const [x, y] = panel('load-failed', w, 170, null);
+    R.text(v.loadError, x + w / 2, y + 36, { size: 15, color: TEXT, align: 'center', valign: 'middle', maxWidth: w - 32 });
+    R.text('A new game replaces it.', x + w / 2, y + 72, { size: 14, color: TEXT_DIM, align: 'center', valign: 'middle' });
+    if (button('load-new', 'New game', x + 16, y + 112, w - 32, 42)) startNewGame();
+  }
+
+  function drawElsewhere() {
+    const w = Math.min(R.W - 32, 320);
+    const [x, y] = panel('elsewhere', w, 150, null);
+    R.text('The game continues in another tab.', x + w / 2, y + 40, { size: 15, color: TEXT, align: 'center', valign: 'middle', maxWidth: w - 32 });
+    if (button('elsewhere-continue', 'Continue here', x + 16, y + 92, w - 32, 42)) {
+      const loaded = loadGame();
+      if (loaded && loaded.state) { v.st = loaded.state; claimGame(); resetView(); }
+      else if (loaded && loaded.error) { v.screen = SCREEN_LOAD_FAILED; v.loadError = loaded.error; }
+      else startNewGame();
+    }
+  }
+
+  function frame(dt, time) {
+    if (v.screen === SCREEN_LOAD_FAILED) { drawLoadFailed(); return false; }
+    if (!v.cam.size) {
+      v.cam.size = defaultSize();
+      [v.cam.x, v.cam.y] = playerPlace();
+      clampCamera();
+    }
+    const playing = v.screen === SCREEN_PLAY;
+    const st = v.st;
+    if (playing) update(dt);
+    if (I.keys.some(k => k === 'm' || k === 'M')) Sound.toggle();
+    Sound.update(st.phase, manhattan(st.pos, EGG_TILE), manhattan(st.pos, DOOR_TILE));
+    const blocked = !playing || v.menu !== MENU_NONE || st.phase === LEFT;
+    handleMapInput(blocked);
+    drawMap(time);
+    if (v.flicker) R.rect(0, 0, R.W, R.H, '#000000', { alpha: flickerDark(v.flicker) });
+    if (v.flash > 0) R.rect(0, 0, R.W, R.H, '#fffdf4', { alpha: Math.min(1, v.flash * 1.6) });
+    drawBar();
+    drawHint();
+    if (v.screen === SCREEN_ELSEWHERE) drawElsewhere();
+    else if (st.phase === LEFT) drawResults();
+    drawMenu();
+    const [px, py] = cameraTarget();
+    const settling = v.cam.follow && Math.abs(v.cam.x - px) + Math.abs(v.cam.y - py) > 1e-4;
+    const wobbling = st.phase === SHIFTING && Math.abs(tileX(st.pos) - tileX(EGG_TILE)) + Math.abs(tileY(st.pos) - tileY(EGG_TILE)) <= 6;
+    return playing && (v.step !== null || st.walk !== null || v.flash > 0 || v.flicker !== null || settling || wobbling);
+  }
+
+  Engine.defineGame({ init, frame });
+  Engine.debug = { view: v, tapAt, newGame: startNewGame, playerPlace };
+})();
+</script>
+</body>
+</html>

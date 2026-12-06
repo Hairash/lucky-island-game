@@ -370,3 +370,21 @@ main h2 { --stroke:#b5cda8; width:fit-content; max-width:100%; background:linear
 
 #card-generator { scroll-margin-block-start: 9rem; }
 #card-generator::after { background-image: var(--generator-decor); }
+
+.media-cover-link {
+  display: grid;
+  align-items: end;
+  overflow: hidden;
+  border-radius: .4rem;
+  color: #fff3d4;
+  text-decoration: none;
+}
+.media-cover-link img, .media-cover-link span { grid-area: 1 / 1; }
+.media-cover-link img { display: block; width: 100%; height: auto; }
+.media-cover-link span {
+  position: relative;
+  padding: .8rem 1rem;
+  background: #211a12e8;
+  font-weight: 700;
+}
+.media-cover-link:hover { color: #fff3d4; text-decoration: underline; }

@@ -27,7 +27,7 @@ export const collections = {
       character: z.string(),
       explicit: z.boolean().default(false),
     })).default([]),
-    media: z.array(z.object({ kind: z.enum(['image', 'audio', 'video', 'file']), src: asset, caption: z.string(), standaloneOnly: z.boolean().optional(), gallery: z.string().optional() })).default([]),
+    media: z.array(z.object({ kind: z.enum(['image', 'audio', 'video', 'file']), src: asset, caption: z.string(), standaloneOnly: z.boolean().optional(), gallery: z.string().optional(), newTab: z.boolean().optional(), cover: asset.optional() })).default([]),
   }) }),
   characters: defineCollection({ loader: loader('characters'), schema: z.object({
     ...entry, nickname: z.string().optional(), player: z.object({ name: z.string(), telegram: z.string().regex(/^[A-Za-z0-9_]+$/).optional() }).optional(), portrait: asset.optional(), portraitCredit: z.string().optional(), portraitSource: z.url({ protocol: /^https$/ }).optional(), occupation: z.string(),

@@ -61,7 +61,10 @@ const host = data.host ?? (hosts as Record<string, string>)[date.iso];
           {item.kind === 'image' && <a class="image-preview" href={url(item.src)} data-image-preview><img src={url(item.src)} alt={item.caption} loading="lazy"/></a>}
           {item.kind === 'audio' && <audio src={url(item.src)} controls preload="metadata" aria-label={item.caption}/>}
           {item.kind === 'video' && <video src={url(item.src)} controls preload="metadata" aria-label={item.caption}/>}
-          {item.kind === 'file' ? <a href={url(item.src)}>{item.caption}</a> : <figcaption>{item.caption}</figcaption>}
+          {item.kind === 'file' ? <a class:list={{ "media-cover-link": item.cover }} href={url(item.src)} target={item.newTab ? "_blank" : undefined} rel={item.newTab ? "noopener" : undefined}>
+            {item.cover && <img src={url(item.cover)} alt="" width="840" height="480" loading="lazy"/>}
+            <span>{item.caption}</span>
+          </a> : <figcaption>{item.caption}</figcaption>}
         </figure>)}</div></>}
       {Array.from(galleries, ([title, items]) => <section id="day-gallery">
         <h4>{title}</h4>
