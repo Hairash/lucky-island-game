@@ -29,7 +29,7 @@ const host = data.host ?? (hosts as Record<string, string>)[date.iso];
 <article class="paper day" data-pagefind-body={standalone ? '' : undefined}>
   <p class="day-date"><time datetime={date.iso}>{date.label}</time></p>
   {standalone ? <h1>{title}</h1> : <h3>{introduction && current ? title : <a href={dayHref}>{title}</a>}</h3>}
-  <div class:list={["day-spread", { "day-spread-single": current || standalone, "day-spread-introduction": introduction && !current && !standalone, "day-spread-noise-archive": data.day === 2 && !current && !standalone }]}>
+  <div class:list={["day-spread", { "day-spread-single": current || standalone, "day-spread-introduction": introduction && !current && !standalone, "day-spread-noise-archive": data.day === 2 && !current && !standalone, "day-spread-aquarium-archive": data.day === 6 && !current && !standalone }]}>
     <div class="day-assignment">
       <div class="day-notes">
         {host && <p><strong>Ведущий:</strong> {host}.</p>}

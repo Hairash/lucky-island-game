@@ -225,6 +225,7 @@ main h2 { --stroke:#b5cda8; width:fit-content; max-width:100%; background:linear
 }
 .day-spread-introduction { grid-template-columns: minmax(0, 3fr) minmax(0, 5fr); }
 .day-spread-noise-archive { grid-template-columns: minmax(0, 7fr) minmax(0, 13fr); }
+.day-spread-aquarium-archive { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
 .day-spread-single { display: block; }
 .day-results { border-inline-start: 1px solid var(--line); padding-inline-start: 1.4rem; }
 .day-spread-single .day-results { border: 0; padding: 0; margin-top: 1.5rem; }
