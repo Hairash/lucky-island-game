@@ -25,6 +25,7 @@ const dayLabel = `День ${data.day}`;
 const title = introduction || data.title === dayLabel ? data.title : `${dayLabel}. ${data.title}`;
 const dayHref = url(`days/${entry.id}/`);
 const host = data.host ?? (hosts as Record<string, string>)[date.iso];
+const femaleHosts = ['Аня', 'Арлён', 'Муся', 'Дара', 'Ира', 'Сашачка', 'Птица'];
 ---
 <article class="paper day" data-pagefind-body={standalone ? '' : undefined}>
   <p class="day-date"><time datetime={date.iso}>{date.label}</time></p>
@@ -32,7 +33,7 @@ const host = data.host ?? (hosts as Record<string, string>)[date.iso];
   <div class:list={["day-spread", { "day-spread-single": current || standalone, "day-spread-introduction": introduction && !current && !standalone, "day-spread-noise-archive": data.day === 2 && !current && !standalone, "day-spread-aquarium-archive": data.day === 6 && !current && !standalone }]}>
     <div class="day-assignment">
       <div class="day-notes">
-        {host && <p><strong>Ведущий:</strong> {host}.</p>}
+        {host && <p><strong>{femaleHosts.includes(host) ? 'Ведущая:' : 'Ведущий:'}</strong> {host}.</p>}
         <p><strong>Формат ответа:</strong> {data.format}</p>
       </div>
       <p class="entry-text">{data.morning}</p>
