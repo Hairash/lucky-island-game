@@ -9,22 +9,24 @@ const [days, index] = await Promise.all([publishedDays(), linkIndex()]);
 const today = seasonDay();
 const current = dates[today - 1];
 const featured = Math.max(1, today);
+const endDay = (entry: (typeof days)[number]) => entry.data.endDay ?? entry.data.day;
+const active = (entry: (typeof days)[number]) => entry.data.day <= featured && featured <= endDay(entry);
 ---
 <Site>
   <section class="hero island-hero"><h1>Остров<br/>Везения</h1><img class="brass-clip" src={url("images/notebook/clip.webp")} alt="" width="90" height="60"/></section>
   <div class="spread"><Map />
   <section aria-labelledby="current-heading">
     <div class="section-head"><h2 id="current-heading">Сегодня на острове</h2></div>
-    <div class="paper empty" id="day-status" hidden={days.some(entry => entry.data.day === featured)}>
+    <div class="paper empty" id="day-status" hidden={days.some(active)}>
       <h3 id="day-state">{today < 1 ? `Игра начнётся ${dates[0].label}` : current ? `День ${today} · ${current.label}` : 'Игра завершилась'}</h3>
       <p id="day-note">{today < 1 ? 'Первое событие появится с началом игры.' : current ? 'Утреннее объявление пока не опубликовано.' : 'Опубликованные дни остались в хронике острова.'}</p>
     </div>
-    {days.map(entry => <div data-current={entry.data.day} hidden={entry.data.day !== featured}><Day {entry} {index} current/></div>)}
+    {days.map(entry => <div data-current={entry.data.day} data-end-day={endDay(entry)} hidden={!active(entry)}><Day {entry} {index} current/></div>)}
   </section>
   </div>
   <section aria-labelledby="chronicle-heading">
     <div class="section-head"><h2 id="chronicle-heading">Хроника</h2></div>
-    <div class="stack">{days.map(entry => <div data-archive={entry.data.day} data-completed={Boolean(entry.data.evening)} hidden={entry.data.day > today || (entry.data.day === today && !entry.data.evening)}><Day {entry} {index}/></div>)}
+    <div class="stack">{days.map(entry => <div data-archive={entry.data.day} data-end-day={endDay(entry)} data-completed={Boolean(entry.data.evening)} hidden={entry.data.day > today || (today <= endDay(entry) && !entry.data.evening)}><Day {entry} {index}/></div>)}
   <section class="paper welcome" aria-labelledby="welcome-heading">
     <h2 id="welcome-heading">Добро пожаловать на Остров Везения!</h2>
     <a class="image-preview welcome-island" href={url("media/day-01/island.webp")} data-image-preview><img src={url("media/day-01/island.webp")} alt="Иллюстрированная карта Острова Везения" loading="lazy"/></a>
@@ -46,12 +48,13 @@ const featured = Math.max(1, today);
     const date = dates[today - 1];
     let hasCurrent = false;
     for (const node of document.querySelectorAll<HTMLElement>('[data-current]')) {
-      node.hidden = Number(node.dataset.current) !== Math.max(1, today);
+      const featured = Math.max(1, today);
+      node.hidden = featured < Number(node.dataset.current) || featured > Number(node.dataset.endDay);
       hasCurrent ||= !node.hidden;
     }
     for (const node of document.querySelectorAll<HTMLElement>('[data-archive]')) {
       const day = Number(node.dataset.archive);
-      node.hidden = day > today || (day === today && node.dataset.completed !== 'true');
+      node.hidden = day > today || (today <= Number(node.dataset.endDay) && node.dataset.completed !== 'true');
     }
     document.getElementById('day-status')!.hidden = hasCurrent;
     document.getElementById('day-state')!.textContent = today < 1 ? `Игра начнётся ${dates[0].label}` : date ? `День ${today} · ${date.label}` : 'Игра завершилась';

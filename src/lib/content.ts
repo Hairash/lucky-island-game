@@ -7,6 +7,13 @@ export async function publishedDays() {
   for (const { id, data } of days) {
     if (id !== dayId(data.day)) throw new Error(`Game day ${data.day} must use filename ${dayId(data.day)}.md`);
   }
+  const ordered = [...days].sort((a, b) => a.data.day - b.data.day);
+  for (const [i, { data }] of ordered.entries()) {
+    const endDay = data.endDay ?? data.day;
+    if (endDay < data.day || endDay >= (ordered[i + 1]?.data.day ?? Infinity)) {
+      throw new Error(`Invalid or overlapping date range for game day ${data.day}`);
+    }
+  }
   return days.sort((a, b) => b.data.day - a.data.day);
 }
 
