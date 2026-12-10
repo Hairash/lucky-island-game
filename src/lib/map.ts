@@ -5,6 +5,7 @@ interface Place {
   id: string;
   name_ru: string;
   description: string;
+  image?: string;
   summary: string;
   labelLines?: string[];
   x: number;

@@ -227,6 +227,8 @@ main h2 { --stroke:#b5cda8; width:fit-content; max-width:100%; background:linear
 .day-spread-noise-archive { grid-template-columns: minmax(0, 7fr) minmax(0, 13fr); }
 .day-spread-aquarium-archive { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
 .day-spread-festival-archive { grid-template-columns: minmax(0, 49fr) minmax(0, 51fr); }
+.day-spread-welcome-arch-archive { grid-template-columns: minmax(0, 7fr) minmax(0, 13fr); }
+.day-spread-welcome-arch-archive .media-list figure { max-inline-size: 32rem; }
 .day-spread-single { display: block; }
 .day-results { border-inline-start: 1px solid var(--line); padding-inline-start: 1.4rem; }
 .day-spread-single .day-results { border: 0; padding: 0; margin-top: 1.5rem; }
