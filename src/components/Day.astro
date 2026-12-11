@@ -20,6 +20,7 @@ const { Content } = data.day === 1 && modules['../../content/days/01.md']
   ? await modules['../../content/days/01.md']()
   : await render(entry);
 const date = dates[data.day - 1];
+const assignmentSummary = !current && !standalone ? data.assignmentSummary : undefined;
 const introduction = data.day === 1;
 const endDate = dates[(data.endDay ?? data.day) - 1];
 const spansDays = endDate.day !== date.day;
@@ -32,15 +33,15 @@ const femaleHosts = ['Аня', 'Арлён', 'Муся', 'Дара', 'Ира', '
 <article class="paper day" data-pagefind-body={standalone ? '' : undefined}>
   <p class="day-date"><time datetime={date.iso}>{date.label}</time>{spansDays && <> - <time datetime={endDate.iso}>{endDate.label}</time></>}</p>
   {standalone ? <h1>{title}</h1> : <h3>{introduction && current ? title : <a href={dayHref}>{title}</a>}</h3>}
-  <div class:list={["day-spread", { "day-spread-single": current || standalone, "day-spread-introduction": introduction && !current && !standalone, "day-spread-noise-archive": data.day === 2 && !current && !standalone, "day-spread-aquarium-archive": data.day === 6 && !current && !standalone, "day-spread-festival-archive": data.day === 7 && !current && !standalone, "day-spread-welcome-arch-archive": data.day === 9 && !current && !standalone }]}>
+  <div class:list={["day-spread", { "day-spread-single": current || standalone, "day-spread-introduction": introduction && !current && !standalone, "day-spread-noise-archive": data.day === 2 && !current && !standalone, "day-spread-aquarium-archive": data.day === 6 && !current && !standalone, "day-spread-festival-archive": data.day === 7 && !current && !standalone, "day-spread-welcome-arch-archive": data.day === 9 && !current && !standalone, "day-spread-thief-archive": data.day === 10 && !current && !standalone }]}>
     <div class="day-assignment">
       <div class="day-notes">
         {host && <p><strong>{femaleHosts.includes(host) ? 'Ведущая:' : 'Ведущий:'}</strong> {host}.</p>}
         <p><strong>Формат ответа:</strong> {data.format}</p>
       </div>
-      <p class="entry-text">{data.morning}</p>
+      <p class="entry-text">{assignmentSummary ?? data.morning}</p>
       {introduction && <div class="day-introduction"><Content /></div>}
-      {!introduction && <Content />}
+      {!introduction && !assignmentSummary && <Content />}
       {data.assignmentImage && <figure>
         <a class="image-preview" href={url(data.assignmentImage.src)} data-image-preview><img src={url(data.assignmentImage.src)} alt={data.assignmentImage.caption} loading="lazy"/></a>
       </figure>}

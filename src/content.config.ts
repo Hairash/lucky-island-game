@@ -17,6 +17,7 @@ const loader = (name: string) => glob({ pattern: '**/*.md', base: `./content/${n
 export const collections = {
   days: defineCollection({ loader: loader('days'), schema: z.object({
     ...entry, day, endDay: day.optional(), host: z.string().optional(), morning: z.string(), format: z.string(),
+    assignmentSummary: z.string().optional(),
     assignmentImage: z.object({ src: asset, caption: z.string() }).optional(),
     evening: z.string().optional(),
     summary: z.string().optional(),
