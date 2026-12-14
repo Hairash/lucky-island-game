@@ -33,7 +33,7 @@ const femaleHosts = ['Аня', 'Арлён', 'Муся', 'Дара', 'Ира', '
 <article class="paper day" data-pagefind-body={standalone ? '' : undefined}>
   <p class="day-date"><time datetime={date.iso}>{date.label}</time>{spansDays && <> - <time datetime={endDate.iso}>{endDate.label}</time></>}</p>
   {standalone ? <h1>{title}</h1> : <h3>{introduction && current ? title : <a href={dayHref}>{title}</a>}</h3>}
-  <div class:list={["day-spread", { "day-spread-single": current || standalone, "day-spread-introduction": introduction && !current && !standalone, "day-spread-noise-archive": data.day === 2 && !current && !standalone, "day-spread-aquarium-archive": data.day === 6 && !current && !standalone, "day-spread-festival-archive": data.day === 7 && !current && !standalone, "day-spread-welcome-arch-archive": data.day === 9 && !current && !standalone, "day-spread-thief-archive": data.day === 10 && !current && !standalone, "day-spread-storm-archive": data.day === 11 && !current && !standalone }]}>
+  <div class:list={["day-spread", { "day-spread-single": current || standalone, "day-spread-introduction": introduction && !current && !standalone, "day-spread-noise-archive": data.day === 2 && !current && !standalone, "day-spread-aquarium-archive": data.day === 6 && !current && !standalone, "day-spread-festival-archive": data.day === 7 && !current && !standalone, "day-spread-welcome-arch-archive": data.day === 9 && !current && !standalone, "day-spread-thief-archive": data.day === 10 && !current && !standalone, "day-spread-storm-archive": data.day === 11 && !current && !standalone, "day-spread-echo-archive": data.day === 12 && !current && !standalone }]}>
     <div class="day-assignment">
       <div class="day-notes">
         {host && <p><strong>{femaleHosts.includes(host) ? 'Ведущая:' : 'Ведущий:'}</strong> {host}.</p>}
@@ -64,14 +64,14 @@ const femaleHosts = ['Аня', 'Арлён', 'Муся', 'Дара', 'Ира', '
           {data.dreams.split(/\n\s*\n/).map(dream => <li>{dream}</li>)}
         </ul>
       </div>}
-        {media.length > 0 && <><h4 class="chronicle-subheading">Материалы дня</h4><div class="media-list">{media.map(item => <figure>
-          {item.kind === 'image' && <a class="image-preview" href={url(item.src)} data-image-preview><img src={url(item.src)} alt={item.caption} loading="lazy"/></a>}
+        {media.length > 0 && <><h4 class="chronicle-subheading">Материалы дня</h4><div class="media-list">{media.map(item => <figure class:list={{ "audio-material": item.kind === "audio" }}>
+          {item.kind === 'image' && <a class="image-preview" href={url(item.src)} data-image-preview><img src={url(item.src)} alt={item.captionEmphasis ? `${item.caption} ${item.captionEmphasis}` : item.caption} loading="lazy"/></a>}
           {item.kind === 'audio' && <audio src={url(item.src)} controls preload="metadata" aria-label={item.caption}/>}
           {item.kind === 'video' && <video src={url(item.src)} controls preload="metadata" aria-label={item.caption}/>}
           {item.kind === 'file' ? <a class:list={{ "media-cover-link": item.cover }} href={url(item.src)} target={item.newTab ? "_blank" : undefined} rel={item.newTab ? "noopener" : undefined}>
             {item.cover && <img src={url(item.cover)} alt="" width="840" height="480" loading="lazy"/>}
             <span>{item.caption}</span>
-          </a> : <figcaption>{item.caption}</figcaption>}
+          </a> : <figcaption>{item.caption}{item.captionEmphasis && <> <em>{item.captionEmphasis}</em></>}</figcaption>}
         </figure>)}</div></>}
       {Array.from(galleries, ([title, items]) => <section id="day-gallery">
         <h4>{title}</h4>

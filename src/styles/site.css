@@ -77,6 +77,7 @@ input { flex: 1 1 12rem; min-width: 0; padding: .5rem; border: 1px solid #ad9f80
 .day-introduction li::marker { color: var(--rust); }
 img, audio, video { max-width: 100%; }
 .media-list { display: grid; gap: 1rem; }
+.media-list .audio-material audio { display: block; inline-size: 100%; }
 figure { margin: 0; }
 .portrait { max-width: min(100%, 24rem); }
 dt { font-weight: 700; }
@@ -246,6 +247,12 @@ main h2 { --stroke:#b5cda8; width:fit-content; max-width:100%; background:linear
 @media (max-width: 959px) {
   .day-spread-storm-archive { grid-template-columns: minmax(0, 1fr); }
   .day-spread-storm-archive .day-results { border-inline-start: 0; border-top: 1px solid var(--line); padding: 1rem 0 0; }
+}
+@media (min-width: 960px) {
+  .day-spread-echo-archive .media-list figure:not(.audio-material) { max-inline-size: clamp(9rem, calc(830px - 48vw), 24rem); }
+}
+@media (min-width: 721px) and (max-width: 959px) {
+  .day-spread-echo-archive { grid-template-columns: minmax(0, 49fr) minmax(0, 51fr); }
 }
 .day-spread-single { display: block; }
 .day-results { border-inline-start: 1px solid var(--line); padding-inline-start: 1.4rem; }
