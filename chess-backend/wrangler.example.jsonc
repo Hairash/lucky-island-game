@@ -1,0 +1,15 @@
+{
+  "name": "lucky-island-chess",
+  "main": "./worker.mjs",
+  "compatibility_date": "2026-12-17",
+  "vars": {
+    "SITE_ORIGIN": "https://hairash.github.io"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "lucky-island-chess",
+      "database_id": "REPLACE_WITH_DATABASE_ID"
+    }
+  ]
+}

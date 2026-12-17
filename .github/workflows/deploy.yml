@@ -16,6 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: withastro/action@v6
+        env:
+          PUBLIC_CHESS_API_URL: ${{ vars.PUBLIC_CHESS_API_URL }}
         with:
           node-version: 24
           package-manager: npm

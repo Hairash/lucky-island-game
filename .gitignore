@@ -5,3 +5,7 @@ inbox/
 .DS_Store
 
 /chat/
+
+/chess-backend/.dev.vars*
+/chess-backend/.wrangler/
+/chess-backend/wrangler.jsonc

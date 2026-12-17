@@ -1,0 +1,54 @@
+---
+import { url } from '../lib/urls';
+import './chess.css';
+interface Props { black?: boolean }
+const { black = false } = Astro.props;
+const api = import.meta.env.PUBLIC_CHESS_API_URL || (import.meta.env.DEV ? 'http://127.0.0.1:8787' : '');
+---
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Шахматы на Острове Везения</title>
+</head>
+<body data-chess-api={api} data-color={black ? 'b' : 'w'}>
+  <header>
+    <div>
+      <a class="back" href={url()}>На главную</a>
+      <h1>Шахматы</h1>
+      <p id="who">{black ? 'Чёрные · вход Муси' : 'Белые · команда островитян'}</p>
+    </div>
+    <form id="nameForm">
+      <label>Ваше имя<input id="name" maxlength="24" autocomplete="nickname" required /></label>
+      {black && <label>Пароль<input id="password" type="password" maxlength="256" autocomplete="current-password" required /></label>}
+      <button class="btn main" type="submit">{black ? 'Войти' : 'Сохранить'}</button>
+    </form>
+  </header>
+  <main>
+    <section>
+      <div id="board" aria-label="Шахматная доска"></div>
+      <p id="status" role="status">Загружаем партию…</p>
+      <p id="note" role="status"></p>
+    </section>
+    <aside>
+      <h2>Ходы партии</h2>
+      <ol id="moves"></ol>
+      <p id="empty">Ходов пока нет.</p>
+    </aside>
+  </main>
+  <dialog id="promotion">
+    <form method="dialog">
+      <p>В какую фигуру превратить пешку?</p>
+      <button class="btn" value="q">Ферзь</button>
+      <button class="btn" value="r">Ладья</button>
+      <button class="btn" value="b">Слон</button>
+      <button class="btn" value="n">Конь</button>
+      <button class="btn" value="">Отмена</button>
+    </form>
+  </dialog>
+  <script>
+    import '../lib/chess-client';
+  </script>
+</body>
+</html>
