@@ -15,7 +15,7 @@ const entry = document.querySelector<HTMLDialogElement>('#entry')!;
 const entryError = document.querySelector<HTMLParagraphElement>('#entry-error')!;
 const playerName = document.querySelector<HTMLParagraphElement>('#player-name')!;
 const form = document.querySelector<HTMLFormElement>('#nameForm')!;
-const nameInput = document.querySelector<HTMLInputElement>('#name')!;
+const nameInput = document.querySelector<HTMLInputElement>('#name');
 const passwordInput = document.querySelector<HTMLInputElement>('#password');
 const status = document.querySelector<HTMLParagraphElement>('#status')!;
 const note = document.querySelector<HTMLParagraphElement>('#note')!;
@@ -30,21 +30,21 @@ const pieces = {
 };
 const files = 'abcdefgh';
 const cookie = 'lucky-chess-name=';
+const governorName = 'Кот-губернатор';
 const nameKey = (name: string) => name.normalize('NFKC').toLowerCase();
-let name = '';
-try { name = decodeURIComponent(document.cookie.split('; ').find((item) => item.startsWith(cookie))?.slice(cookie.length) ?? ''); } catch { /* Invalid cookie. */ }
-nameInput.value = name;
+let name = color === 'b' ? governorName : '';
+if (nameInput) {
+  try { name = decodeURIComponent(document.cookie.split('; ').find((item) => item.startsWith(cookie))?.slice(cookie.length) ?? ''); } catch { /* Invalid cookie. */ }
+}
 let password = '';
 if (name) {
   playerName.textContent = name;
   playerName.hidden = false;
-  nameInput.required = false;
-  document.querySelector<HTMLElement>('#name-label')!.hidden = true;
 }
 if (!name || passwordInput) {
   entry.addEventListener('cancel', (event) => event.preventDefault());
   entry.showModal();
-  (name && passwordInput ? passwordInput : nameInput).focus();
+  (passwordInput ?? nameInput)?.focus();
 }
 function showEntryError(message: string) {
   entryError.textContent = message;
@@ -88,7 +88,7 @@ function apply(next: Game) {
       const player = document.createElement('small');
       cell.className = 'm';
       cell.textContent = move.san;
-      player.textContent = move.by;
+      player.textContent = move.color === 'b' ? governorName : move.by;
       cell.append(player);
       row.append(cell);
     }
@@ -157,10 +157,10 @@ function render() {
   board.replaceChildren(...cells);
   if (focused && live) cells.find((cell) => cell.dataset.sq === focused)?.focus({ preventScroll: true });
 
-  const side = chess.turn() === 'w' ? 'Ход белых.' : 'Ход чёрных.';
+  const side = chess.turn() === 'w' ? 'Ход жителей острова.' : 'Ход кота-губернатора.';
   status.textContent = !api ? 'Общая партия пока не подключена.' :
     !connected ? (connectionFailed ? 'Не удалось подключиться к партии. Повторяем попытку…' : 'Подключаемся к общей партии…') :
-    chess.isCheckmate() ? (chess.turn() === 'w' ? 'Мат. Победили чёрные.' : 'Мат. Победили белые.') :
+    chess.isCheckmate() ? (chess.turn() === 'w' ? 'Мат. Победил кот-губернатор.' : 'Мат. Победили жители острова.') :
     chess.isDraw() ? 'Ничья.' :
     busy ? 'Сохраняем ход…' :
     !name ? side + ' Введите имя, чтобы играть.' :
@@ -190,7 +190,7 @@ async function refresh() {
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
-  const candidate = (name || nameInput.value).normalize('NFKC').trim().replace(/ +/g, ' ');
+  const candidate = (name || nameInput?.value || '').normalize('NFKC').trim().replace(/ +/g, ' ');
   if (!/^[^\p{C}]{1,24}$/u.test(candidate)) {
     showEntryError('Введите имя длиной от 1 до 24 символов.');
     return;
@@ -214,10 +214,10 @@ form.addEventListener('submit', async (event) => {
     password = submitted;
   }
   name = candidate;
-  nameInput.value = name;
-  const path = location.pathname.replace(/\/musya\/?$/, '/');
-  document.cookie = cookie + encodeURIComponent(name) + '; Max-Age=31536000; Path=' + path +
-    '; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
+  if (nameInput) {
+    document.cookie = cookie + encodeURIComponent(name) + '; Max-Age=31536000; Path=' + location.pathname +
+      '; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
+  }
   playerName.textContent = name;
   playerName.hidden = false;
   if (passwordInput) passwordInput.value = '';

@@ -21,14 +21,14 @@ const api = configuredApi
     <div>
       <a class="back" href={url()}>На главную</a>
       <h1>Шахматы</h1>
-      <p id="who">{black ? 'Чёрные · вход Муси' : 'Белые · команда островитян'}</p>
+      <p id="who">{black ? 'Чёрные · кот-губернатор' : 'Белые · жители острова'}</p>
     </div>
-    <p id="player-name" hidden></p>
+    <p id="player-name" hidden={!black}>{black ? "Кот-губернатор" : ""}</p>
   </header>
   <dialog id="entry" closedby="none" aria-labelledby="entry-title">
-    <h2 id="entry-title">{black ? 'Вход Муси' : 'Как вас зовут?'}</h2>
+    <h2 id="entry-title">{black ? 'Вход кота-губернатора' : 'Как вас зовут?'}</h2>
     <form id="nameForm">
-      <label id="name-label">Ваше имя<input id="name" maxlength="24" autocomplete="nickname" required /></label>
+      {!black && <label>Ваше имя<input id="name" maxlength="24" autocomplete="nickname" required /></label>}
       {black && <label>Пароль<input id="password" type="password" maxlength="256" autocomplete="current-password" required /></label>}
       <p id="entry-error" role="status" hidden></p>
       <button class="btn main" type="submit">{black ? 'Войти' : 'За доску'}</button>
