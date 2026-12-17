@@ -11,6 +11,9 @@ interface PlayedMove {
 interface Game { revision: number; moves: PlayedMove[] }
 
 const board = document.querySelector<HTMLDivElement>('#board')!;
+const entry = document.querySelector<HTMLDialogElement>('#entry')!;
+const entryError = document.querySelector<HTMLParagraphElement>('#entry-error')!;
+const playerName = document.querySelector<HTMLParagraphElement>('#player-name')!;
 const form = document.querySelector<HTMLFormElement>('#nameForm')!;
 const nameInput = document.querySelector<HTMLInputElement>('#name')!;
 const passwordInput = document.querySelector<HTMLInputElement>('#password');
@@ -32,12 +35,29 @@ let name = '';
 try { name = decodeURIComponent(document.cookie.split('; ').find((item) => item.startsWith(cookie))?.slice(cookie.length) ?? ''); } catch { /* Invalid cookie. */ }
 nameInput.value = name;
 let password = '';
+if (name) {
+  playerName.textContent = name;
+  playerName.hidden = false;
+  nameInput.required = false;
+  document.querySelector<HTMLElement>('#name-label')!.hidden = true;
+}
+if (!name || passwordInput) {
+  entry.addEventListener('cancel', (event) => event.preventDefault());
+  entry.showModal();
+  (name && passwordInput ? passwordInput : nameInput).focus();
+}
+function showEntryError(message: string) {
+  entryError.textContent = message;
+  entryError.hidden = !message;
+}
+
 let game: Game | undefined;
 let chess = new Chess();
 let selected: Square | undefined;
 let busy = false;
 let syncing = false;
 let connected = false;
+let connectionFailed = false;
 
 async function request<T>(path: string, body?: object): Promise<T> {
   const response = await fetch(api + path, {
@@ -139,13 +159,13 @@ function render() {
 
   const side = chess.turn() === 'w' ? 'Ход белых.' : 'Ход чёрных.';
   status.textContent = !api ? 'Общая партия пока не подключена.' :
-    !connected ? (game ? 'Связь прервалась. Восстанавливаем соединение…' : 'Подключаемся к общей партии…') :
+    !connected ? (connectionFailed ? 'Не удалось подключиться к партии. Повторяем попытку…' : 'Подключаемся к общей партии…') :
     chess.isCheckmate() ? (chess.turn() === 'w' ? 'Мат. Победили чёрные.' : 'Мат. Победили белые.') :
     chess.isDraw() ? 'Ничья.' :
     busy ? 'Сохраняем ход…' :
     !name ? side + ' Введите имя, чтобы играть.' :
     color === 'b' && !password ? side + ' Введите пароль для игры за чёрных.' :
-    chess.turn() === color && streakBlocked() ? 'Следующий ход белых должен сделать другой игрок.' :
+    chess.turn() === color && streakBlocked() ? 'Нельзя делать больше 3х ходов подряд.' :
     side + (chess.isCheck() ? ' Шах.' : '');
 }
 
@@ -157,9 +177,12 @@ async function refresh() {
     const next = await request<Game>('/game');
     const changed = !connected || revision !== next.revision;
     connected = true;
+    connectionFailed = false;
     apply(next);
     if (changed) render();
-  } catch {
+  } catch (error) {
+    if (!connectionFailed) console.error("Не удалось загрузить шахматную партию", api, error);
+    connectionFailed = true;
     connected = false;
     render();
   } finally { syncing = false; }
@@ -167,20 +190,25 @@ async function refresh() {
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
-  const candidate = nameInput.value.normalize('NFKC').trim().replace(/ +/g, ' ');
+  const candidate = (name || nameInput.value).normalize('NFKC').trim().replace(/ +/g, ' ');
   if (!/^[^\p{C}]{1,24}$/u.test(candidate)) {
-    note.textContent = 'Введите имя длиной от 1 до 24 символов.';
+    showEntryError('Введите имя длиной от 1 до 24 символов.');
     return;
   }
   const submitted = passwordInput?.value;
   if (passwordInput && !api) {
-    note.textContent = 'Общая партия пока не подключена.';
+    showEntryError('Общая партия пока не подключена.');
     return;
   }
+  if (passwordInput && !submitted) {
+    showEntryError('Введите пароль.');
+    return;
+  }
+  showEntryError('');
   if (submitted) {
     try { await request('/session', { password: submitted }); }
     catch (error) {
-      note.textContent = error instanceof Error ? error.message : 'Вход не удался.';
+      showEntryError(error instanceof Error ? error.message : 'Вход не удался.');
       return;
     }
     password = submitted;
@@ -190,7 +218,10 @@ form.addEventListener('submit', async (event) => {
   const path = location.pathname.replace(/\/musya\/?$/, '/');
   document.cookie = cookie + encodeURIComponent(name) + '; Max-Age=31536000; Path=' + path +
     '; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
-  note.textContent = submitted ? 'Вход выполнен.' : 'Имя сохранено.';
+  playerName.textContent = name;
+  playerName.hidden = false;
+  if (passwordInput) passwordInput.value = '';
+  entry.close();
   render();
 });
 

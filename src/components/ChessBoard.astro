@@ -3,7 +3,10 @@ import { url } from '../lib/urls';
 import './chess.css';
 interface Props { black?: boolean }
 const { black = false } = Astro.props;
-const api = import.meta.env.PUBLIC_CHESS_API_URL || (import.meta.env.DEV ? 'http://127.0.0.1:8787' : '');
+const configuredApi = import.meta.env.PUBLIC_CHESS_API_URL?.trim();
+const api = configuredApi
+  ? (/^https?:\/\//i.test(configuredApi) ? configuredApi : `https://${configuredApi}`)
+  : (import.meta.env.DEV ? 'http://127.0.0.1:8787' : '');
 ---
 <!doctype html>
 <html lang="ru">
@@ -19,17 +22,26 @@ const api = import.meta.env.PUBLIC_CHESS_API_URL || (import.meta.env.DEV ? 'http
       <h1>Шахматы</h1>
       <p id="who">{black ? 'Чёрные · вход Муси' : 'Белые · команда островитян'}</p>
     </div>
-    <form id="nameForm">
-      <label>Ваше имя<input id="name" maxlength="24" autocomplete="nickname" required /></label>
-      {black && <label>Пароль<input id="password" type="password" maxlength="256" autocomplete="current-password" required /></label>}
-      <button class="btn main" type="submit">{black ? 'Войти' : 'Сохранить'}</button>
-    </form>
+    <p id="player-name" hidden></p>
   </header>
+  <dialog id="entry" closedby="none" aria-labelledby="entry-title">
+    <h2 id="entry-title">{black ? 'Вход Муси' : 'Как вас зовут?'}</h2>
+    <form id="nameForm">
+      <label id="name-label">Ваше имя<input id="name" maxlength="24" autocomplete="nickname" required /></label>
+      {black && <label>Пароль<input id="password" type="password" maxlength="256" autocomplete="current-password" required /></label>}
+      <p id="entry-error" role="status" hidden></p>
+      <button class="btn main" type="submit">{black ? 'Войти' : 'За доску'}</button>
+    </form>
+  </dialog>
   <main>
-    <section>
-      <div id="board" aria-label="Шахматная доска"></div>
-      <p id="status" role="status">Загружаем партию…</p>
-      <p id="note" role="status"></p>
+    <section class="play">
+      <div class="board-space">
+        <div id="board" aria-label="Шахматная доска"></div>
+      </div>
+      <div class="game-messages">
+        <p id="status" role="status">Загружаем партию…</p>
+        <p id="note" role="status"></p>
+      </div>
     </section>
     <aside>
       <h2>Ходы партии</h2>
