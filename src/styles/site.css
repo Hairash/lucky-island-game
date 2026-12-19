@@ -72,6 +72,24 @@ button:hover { background: #3a6158; }
 input { flex: 1 1 12rem; min-width: 0; padding: .5rem; border: 1px solid #ad9f80; border-radius: 6px; color: var(--ink); background: #fffaee; }
 .results li { border-top: 1px solid var(--line); padding: .75rem 0; }
 .entry-text { white-space: pre-line; }
+.spoiler-example {
+  margin: .8rem 0 1rem;
+  padding: .2rem 0 .2rem 1rem;
+  border-inline-start: 3px solid var(--line);
+}
+.spoiler {
+  border-radius: .25em;
+  padding-inline: .1em;
+  color: transparent;
+  background: radial-gradient(circle, #f8eaca99 0 1px, transparent 1.5px) 0 0 / 5px 5px, #6f6551;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  cursor: pointer;
+  transition: color .25s, background-color .25s;
+}
+.spoiler:hover:not(.revealed) { background-color: #5c5341; }
+.spoiler:focus-visible { outline: 2px solid var(--rust); outline-offset: 1px; }
+.spoiler.revealed { color: inherit; background: #e9d6ad; cursor: auto; }
 .day-introduction ul { list-style: disc outside; margin: .6rem 0 1rem; padding-inline-start: 1.5rem; }
 .day-introduction li + li { margin-block-start: .3rem; }
 .day-introduction li::marker { color: var(--rust); }

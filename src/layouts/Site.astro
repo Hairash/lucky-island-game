@@ -50,4 +50,17 @@ const links = [['', 'Остров'], ['locations/', 'Места'], ['characters/
   viewer.addEventListener('click', event => {
     if (event.target === viewer) viewer.close();
   });
+
+  const revealSpoiler = (target: EventTarget | null) => {
+    if (!(target instanceof Element)) return false;
+    const spoiler = target.closest('.spoiler:not(.revealed)');
+    if (!spoiler) return false;
+    spoiler.classList.add('revealed');
+    spoiler.removeAttribute('tabindex');
+    return true;
+  };
+  document.addEventListener('click', event => { revealSpoiler(event.target); });
+  document.addEventListener('keydown', event => {
+    if ((event.key === 'Enter' || event.key === ' ') && revealSpoiler(event.target)) event.preventDefault();
+  });
 </script>
