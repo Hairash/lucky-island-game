@@ -15,7 +15,7 @@ const today = seasonDay();
       {dates.map(date => <li data-schedule={date.day} aria-current={date.day === today ? 'date' : undefined}><time datetime={date.iso}>{date.label}</time><span>{(hosts as Record<string, string>)[date.iso] ?? 'Ведущий пока не назначен'}</span></li>)}
     </ol></section>
     <div class="stack">
-      {await Promise.all(guides.sort((a,b) => a.id.localeCompare(b.id)).map(async guide => { const { Content } = await render(guide); return <section class="paper"><h2>{guide.data.title}</h2><Content /></section>; }))}
+      {await Promise.all(guides.sort((a,b) => a.id.localeCompare(b.id)).map(async guide => { const { Content } = await render(guide); return <section class="paper" id={guide.id === "host" ? "host-guide" : undefined}><h2>{guide.data.title}</h2><Content /></section>; }))}
       <details class="paper" id="card-generator" style={`--generator-decor:url("${url("images/notebook/decor/compass.png")}")`} data-decks={JSON.stringify(decks)}><summary><strong>Генератор карточек</strong></summary>
         <p>Использовать только в случае крайнего творческого застоя и полного отсутствия фантазии.</p>
         <div class="actions"><button type="button" data-draw="event">Вытянуть событие</button><button type="button" data-draw="format">Вытянуть формат</button><button type="button" data-draw="both">Вытянуть обе карточки</button></div>
