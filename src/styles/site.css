@@ -338,6 +338,11 @@ main h2 { --stroke:#b5cda8; width:fit-content; max-width:100%; background:linear
   .day-spread-petroglyphs-archive .media-list figure { max-inline-size: 9rem; }
 }
 .day-spread-birthday-archive .media-list figure { max-inline-size: 29rem; }
+@media (min-width: 721px) {
+  [data-archive="21"] .day-spread .media-list figure {
+    max-inline-size: min(100%, clamp(26rem, calc(52rem - 28vw), 40rem));
+  }
+}
 .day-spread-single { display: block; }
 .day-results { border-inline-start: 1px solid var(--line); padding-inline-start: 1.4rem; }
 .day-spread-single .day-results { border: 0; padding: 0; margin-top: 1.5rem; }
