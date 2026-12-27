@@ -364,6 +364,11 @@ main h2 { --stroke:#b5cda8; width:fit-content; max-width:100%; background:linear
 @media (min-width: 1280px) {
   [data-archive="24"] .day-spread { grid-template-columns: minmax(0, 25fr) minmax(0, 75fr); }
 }
+@media (min-width: 721px) {
+  [data-archive="26"] .day-spread { grid-template-columns: minmax(0, 52fr) minmax(0, 48fr); }
+  [data-archive="26"] .assignment-image { max-inline-size: 13rem; }
+  [data-archive="26"] .media-list figure { max-inline-size: 21rem; }
+}
 .day-spread-single { display: block; }
 .day-results { border-inline-start: 1px solid var(--line); padding-inline-start: 1.4rem; }
 .day-spread-single .day-results { border: 0; padding: 0; margin-top: 1.5rem; }
