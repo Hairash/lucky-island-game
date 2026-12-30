@@ -373,6 +373,12 @@ main h2 { --stroke:#b5cda8; width:fit-content; max-width:100%; background:linear
   [data-archive="27"] .day-spread { grid-template-columns: minmax(0, 76fr) minmax(0, 24fr); }
 }
 [data-archive="27"] .assignment-image { max-inline-size: 11rem; }
+@media (min-width: 721px) {
+  [data-archive="28"] .day-spread { grid-template-columns: minmax(0, 59fr) minmax(0, 41fr); }
+  [data-archive="29"] .day-spread { grid-template-columns: minmax(0, 72fr) minmax(0, 28fr); }
+  [data-archive="28"] .media-list figure { max-inline-size: clamp(9rem, 15vw, 14rem); }
+  [data-archive="29"] .media-list figure { max-inline-size: clamp(7rem, 11vw, 10rem); }
+}
 .day-spread-single { display: block; }
 .day-results { border-inline-start: 1px solid var(--line); padding-inline-start: 1.4rem; }
 .day-spread-single .day-results { border: 0; padding: 0; margin-top: 1.5rem; }
